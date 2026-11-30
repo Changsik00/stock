@@ -201,9 +201,10 @@ def _engine_rule_constants() -> dict:
         "eod_forced_exit_start": _engine_rules.EOD_FORCED_EXIT_START.strftime("%H:%M"),
         "eod_forced_exit_end": _engine_rules.EOD_FORCED_EXIT_END.strftime("%H:%M"),
         # Phase 5.121 — 신규 진입 제한 시간대(표시용, 판정은 auto_trade_rules가 전담)
+        # Phase 5.136: 정규장(09:10~15:10) 밖은 모두 진입 금지 — 장 시작 전·장 마감 후까지 포함
         "entry_block_windows": [
-            [_engine_rules.ENTRY_BLOCK_OPEN_START.strftime("%H:%M"), _engine_rules.ENTRY_BLOCK_OPEN_END.strftime("%H:%M")],
-            [_engine_rules.ENTRY_BLOCK_CLOSE_START.strftime("%H:%M"), _engine_rules.ENTRY_BLOCK_CLOSE_END.strftime("%H:%M")],
+            ["00:00", _engine_rules.ENTRY_BLOCK_OPEN_END.strftime("%H:%M")],
+            [_engine_rules.ENTRY_BLOCK_CLOSE_START.strftime("%H:%M"), "23:59"],
         ],
     }
 

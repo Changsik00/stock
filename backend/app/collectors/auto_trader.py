@@ -903,7 +903,7 @@ async def _handle_idle(
     if is_entry_blocked_by_time(now_kst):
         reason = (
             f"{decision['reason']} — 그러나 진입 제한 시간대(now={now_kst.isoformat()}, "
-            "09:00~09:10 또는 15:10~15:30 KST)라 진입 보류"
+            "신규 진입은 09:10~15:10 KST 정규장에서만)라 진입 보류"
         )
         await _log(
             session, event_type="entry_blocked_time", code=code, price=current_price,

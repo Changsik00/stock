@@ -350,10 +350,13 @@ def is_entry_blocked_by_time(now_kst: dt.time) -> bool:
     이면 True — 이 시간대엔 **신규 진입만** 금지한다. 손절/트레일청산/강제청산은
     이 함수를 절대 거치지 않는다(호출부가 진입 판정 경로에서만 이 함수를
     부른다) — 항상 허용이라는 절대 원칙은 이 함수 존재 자체와 무관하게 유지된다.
-    양쪽 경계 모두 포함(<=)한다."""
-    return (ENTRY_BLOCK_OPEN_START <= now_kst <= ENTRY_BLOCK_OPEN_END) or (
-        ENTRY_BLOCK_CLOSE_START <= now_kst <= ENTRY_BLOCK_CLOSE_END
-    )
+    양쪽 경계 모두 포함(<=)한다.
+
+    Phase 5.136(2026-11-30 사용자 승인): 신규 진입은 정규장 09:10 초과 ~ 15:10 미만에서만
+    허용한다. 장 시작 전·08:30~09:00 동시호가·15:30 이후(장 마감 후)도 모두 금지 — 이전엔
+    두 구간만 막아 장 마감 후 매수 주문이 '장종료'로 반복 거절됐고(11-30 47건), 시초
+    동시호가에선 접수·시가 체결될 위험이 있었다."""
+    return not (ENTRY_BLOCK_OPEN_END < now_kst < ENTRY_BLOCK_CLOSE_START)
 
 
 def evaluate_eod_forced_exit(

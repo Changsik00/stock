@@ -1063,6 +1063,22 @@ async def test_entry_blocked_during_close_window(monkeypatch):
     assert state.status == "idle"
 
 
+@pytest.mark.parametrize("now", [dt.time(8, 45), dt.time(15, 35), dt.time(19, 55)])
+async def test_entry_blocked_outside_regular_session(monkeypatch, now):
+    """Phase 5.136: 장 시작 동시호가(08:45)·장 마감 후(15:35, 19:55)엔 매수 주문 시도 자체가 없어야 한다."""
+    await _set_state(enabled=True, status="idle")
+    _patch_signals(monkeypatch, ma_state="golden", is_spike=True, bars_close=16000.0)
+    fake_cls = _patch_kiwoom_client(monkeypatch)
+
+    async with async_session_factory() as session:
+        result = await auto_trader.run_auto_trade(session, now_kst=now)
+
+    assert result["action"] == "entry_blocked_time"
+    assert fake_cls.instances == []
+    state = await _get_state()
+    assert state.status == "idle"
+
+
 async def test_entry_allowed_just_outside_open_window(monkeypatch):
     await _set_state(enabled=True, status="idle")
     _patch_signals(monkeypatch, ma_state="golden", is_spike=True, bars_close=16000.0)

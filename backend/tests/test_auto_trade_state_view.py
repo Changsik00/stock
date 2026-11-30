@@ -87,7 +87,7 @@ def test_exit_levels_empty_without_entry():
 
 def test_engine_constants_expose_entry_block_windows():
     c = router._engine_rule_constants()
-    assert c["entry_block_windows"] == [["09:00", "09:10"], ["15:10", "15:30"]]  # Phase 5.134: 15:20 -> 15:10
+    assert c["entry_block_windows"] == [["00:00", "09:10"], ["15:10", "23:59"]]  # Phase 5.136: 정규장 밖 전부 금지
 
 
 # ---------------- last_eval ----------------

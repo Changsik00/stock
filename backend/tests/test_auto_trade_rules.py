@@ -217,12 +217,17 @@ def test_entry_time_block_boundaries_inclusive():
     assert rules.is_entry_blocked_by_time(dt.time(15, 30)) is True
 
 
-def test_entry_time_block_false_outside_windows():
+def test_entry_time_block_false_inside_regular_window():
     assert rules.is_entry_blocked_by_time(dt.time(9, 11)) is False
-    assert rules.is_entry_blocked_by_time(dt.time(8, 59)) is False
     assert rules.is_entry_blocked_by_time(dt.time(10, 0)) is False
     assert rules.is_entry_blocked_by_time(dt.time(15, 9)) is False
-    assert rules.is_entry_blocked_by_time(dt.time(15, 31)) is False
+
+
+def test_entry_time_block_true_outside_regular_session():
+    """Phase 5.136: 신규 진입은 09:10~15:10 정규장에서만 — 장 시작 전·동시호가·장 마감 후 모두 금지.
+    (2026-11-30 실사고: 15:31~19:55 매수 주문 47건이 '장종료'로 거절, 08:30~09:00 동시호가는 접수·체결 위험)"""
+    for t in [(0, 0), (7, 50), (8, 30), (8, 45), (8, 59), (15, 31), (15, 35), (18, 0), (20, 0), (23, 59)]:
+        assert rules.is_entry_blocked_by_time(dt.time(*t)) is True, t
 
 
 # ---------------------------------------------------------------------------
