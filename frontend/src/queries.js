@@ -11,6 +11,7 @@ import {
   fetchEtfWeightChanges,
   fetchExpiryCumulative,
   fetchFlowAnomaly,
+  fetchAuctionAnomaly,
   fetchFlowConsistency,
   fetchFlowLive,
   fetchFlowPath,
@@ -52,6 +53,7 @@ export const qk = {
   volRegime: () => ['market', 'vol-regime'],
   regime: () => ['market', 'regime'],
   flowAnomaly: () => ['market', 'flow-anomaly'],
+  auctionAnomaly: (days) => ['market', 'auction-anomaly', days],
   marketSeries: (market, days) => ['market', 'series', market, days],
   intraday: (market, interval) => ['market', 'intraday', market, interval],
   macroFund: (ids, days) => ['market', 'macro-fund', ids, days],
@@ -80,6 +82,9 @@ export function useRegime() {
 }
 export function useFlowAnomaly() {
   return useQuery({ queryKey: qk.flowAnomaly(), queryFn: () => fetchFlowAnomaly(), refetchInterval: POLL_60S, enabled: !STATIC_DATA })
+}
+export function useAuctionAnomaly(days = 60) {
+  return useQuery({ queryKey: qk.auctionAnomaly(days), queryFn: () => fetchAuctionAnomaly(days), refetchInterval: POLL_60S, enabled: !STATIC_DATA })
 }
 
 export function useMarketSeries(market, days) {

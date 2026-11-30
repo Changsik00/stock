@@ -2733,3 +2733,27 @@ button.fa-row:hover { background: var(--chip-bg); }
 
 /* 순위 표 더 보기(Phase 5.131) — 표 카드 하단 가운데가 아닌 좌측 정렬, 위 구분선으로 표와 묶는다 */
 .show-more-row { display: flex; padding: var(--sp-2) var(--sp-3); border-top: 1px solid var(--border); }
+
+/* --- 동시호가 이상 카드(Phase 5.135): 지수 행 3칸 + 맥락 한 줄 + 최근 이상 목록 --- */
+.au-row { display: flex; flex-direction: column; gap: var(--sp-2); padding-bottom: var(--sp-3); }
+.au-row + .au-row { padding-top: var(--sp-3); border-top: 1px solid var(--border); }
+.au-row-head { display: flex; align-items: center; gap: var(--sp-2); }
+.au-cells { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-2); }
+.au-cell { display: flex; flex-direction: column; gap: var(--sp-1); min-width: 0; }
+.au-label { font-size: var(--fs-label); color: var(--text-secondary); }
+.au-value { font-size: var(--fs-title); font-weight: 700; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.au-note { font-size: var(--fs-label); color: var(--text-secondary); }
+.au-note-warn { color: var(--warn-text); }
+.au-line { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-3); padding-top: var(--sp-3); border-top: 1px solid var(--border); font-size: var(--fs-label); color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.au-tags { padding-top: var(--sp-2); }
+.au-sub { margin: var(--sp-4) 0 var(--sp-2); font-size: var(--fs-body); font-weight: 600; }
+.au-item { display: flex; flex-direction: column; gap: var(--sp-1); padding: var(--sp-3) 0; border-top: 1px solid var(--border); font-variant-numeric: tabular-nums; }
+.au-item:first-child { border-top: 0; }
+.au-item-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-2); }
+.au-date { font-size: var(--fs-body); font-weight: 600; }
+.au-item-body { font-size: var(--fs-label); color: var(--text-primary); }
+.au-item-follow { font-size: var(--fs-label); color: var(--text-secondary); }
+.vr-card.au-skel[aria-busy='true'] { min-height: 790px; } /* 로드 후 실측 높이(5건 미리보기) */
+@media (min-width: 640px) {
+  .vr-card.au-skel[aria-busy='true'] { min-height: 750px; }
+}

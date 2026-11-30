@@ -64,6 +64,11 @@ DATASETS: list[Dataset] = [
     ),
     Dataset("volume_profile_daily", "매물대", "volume_profile_daily", job="volume_profile_daily"),
     Dataset("flow_rank", "수급 상위 종목", "flow_rank", job="flow_rank", ready_after=dt.time(21, 35)),
+    # 동시호가 이상징후(Phase 5.135): 분봉 수집 15:40 확정 실행 직후(15:41)부터 오늘 1530 분봉이 있어야 한다
+    Dataset(
+        "index_intraday_bar", "지수 분봉(동시호가)", "index_intraday_bar", where="code IN ('001','101')",
+        ready_after=dt.time(15, 41),
+    ),
     Dataset("etf_stats", "ETF 순유입", "etf_stats", job="etf_master", lag_trading_days=1),
 ]
 
