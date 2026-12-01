@@ -5970,3 +5970,11 @@ PLAN.md 127개 Phase 중 "시간대별 데이터 신선도"(장 마감 후 낡�
 **변경**: `is_entry_blocked_by_time` = 09:10 초과 ~ 15:10 미만이 아니면 True(장 시작 전·동시호가·장 마감 후 모두 신규 진입 금지). 손절/청산 경로는 이 함수를 거치지 않으므로 영향 없음. 표시용 `entry_block_windows`는 [00:00~09:10], [15:10~23:59], 매매 탭 문구 갱신.
 **검증**: 재현 테스트(순수 함수 08:30·08:59·15:31·20:00 등 + 수집기 가짜 시계 08:45·15:35·19:55에서 주문 시도 없음) 수정 전 4건 실패 → 수정 후 통과. 임시 DB `stock_t5136`(삭제함)에서 자동매매 관련 414건 통과, 실패 2건(`test_get_state_default_is_disabled_idle`, `test_basis_live_router::..._market_closed_no_cache_...`)은 변경 전에도 실패하던 기존 건. 실DB 상태(enabled=true, idle) 그대로, backend 핫리로드로 반영.
 **후속**: 2026-12-01 장 시작 전·동시호가(08:00~09:10)와 15:31 이후 auto_trade_log에 매수 시도(error/buy_*)가 없고 entry_blocked_time만 남는지 확인.
+
+### Phase 5.137 — 외국인 지금 흐름 카드 (2026-12-01 사용자 요청, 표시 전용)
+**배경**: 외국인 누적 순매수 선 차트로는 "지금 사는지 파는지, 얼마나 가파른지"를 읽기 어렵다는 요청. 누적선 대신 최근 기울기를 숫자와 5분 증감 막대로 보여 준다. 매매 입력 아님·신규 수집 없음(기존 `intraday_sample`의 `flow_kospi_외국인`·`flow_kosdaq_외국인`·`futures_외국인` 읽기).
+**지표**(`quant/foreign_momentum.py`, 순수 함수): `since_open`=마지막−첫 표본(09:00 시가 동시호가 제외), `delta_10m`/`delta_30m`=마지막−(마지막 시각−N분) 이전 최근 표본(그런 표본이 없으면 None, 대신 `delta_since_first` 제공), 5분 버킷(09:00 정렬, (시작,끝] 구간, 첫 버킷 시작값은 첫 표본, 마지막은 `partial`), `per_min`=30분÷30. 상태 = 30분 증감 ≥ +100억 매수 중 / ≤ −100억 매도 중 / 그 외 관망 / None이면 데이터 부족. `NEUTRAL_BAND_MILLION=10000`은 첫 값(미검증).
+**API**: `GET /api/markets/foreign-momentum`(`routers/foreign_momentum.py`, 30초 캐시) → `{date,is_today,as_of,series:{kospi,kosdaq,futures},thresholds}`. 09:00 KST 이전 표본은 세 시리즈 모두 무시(선물 포함), 현재 시각 이후 표본은 없는 것으로 봄. 오늘 표본이 없으면(09:00 전·휴장·주말) 표본 있는 가장 최근 날짜, `is_today=false`. 표본 없는 시리즈는 null.
+**UI**: 시장 탭 `ForeignMomentumCard`(RegimeCard 바로 뒤) — 시리즈별 상태 칩, 최근 10분/30분(없으면 장 시작 후) 금액, 5분 막대(매수=--up 위, 매도=--down 아래, 진행 중 막대 옅게), 누적·시가 동시호가 포함 시작값, 각주. 주황 미사용. 로딩 스켈레톤.
+**검증**: 순수 함수 7건 + 라우터 4건(임시 DB `stock_scratch_fmom`, 시계만 가짜: 08:30=전일 / 09:21=오늘 장중 / 16:00=오늘 전체 / 토요일=금요일) 통과. 실데이터 12-01 09:37 기준 3시리즈 모두 "매수 중".
+**후속**: 2026-12-22경 관망 기준 ±100억의 적정성(장중 분포 대비 너무 민감/둔감한지) 검토.

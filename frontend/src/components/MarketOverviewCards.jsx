@@ -1,9 +1,10 @@
 import { STATIC_DATA } from '../api'
-import { useAuctionAnomaly, useFlowAnomaly, usePremarketOutlook, useRegime, useVolRegime } from '../queries'
+import { useAuctionAnomaly, useFlowAnomaly, useForeignMomentum, usePremarketOutlook, useRegime, useVolRegime } from '../queries'
 import PremarketOutlookCard from './dashboard/PremarketOutlookCard'
 import VolRegimeCard from './dashboard/VolRegimeCard'
 import RegimeCard from './dashboard/RegimeCard'
 import FlowAnomalyCard from './dashboard/FlowAnomalyCard'
+import ForeignMomentumCard from './dashboard/ForeignMomentumCard'
 import AuctionAnomalyCard from './dashboard/AuctionAnomalyCard'
 
 // 시장 탭 상단 — 지금 유입 우세(§5.15) + 프리마켓 예상 시작점(PLAN.md §5.107) + 오늘 변동성 레짐(§5.95).
@@ -21,6 +22,7 @@ export default function MarketOverviewCards({ onKosdaq, onStockClick }) {
   const regime = regimeQ.data ?? null
   const flowAnomalyQ = useFlowAnomaly()
   const auctionQ = useAuctionAnomaly()
+  const foreignQ = useForeignMomentum()
   const premarket = premarketQ.data ?? (premarketQ.isError ? { error: true } : null)
   const flowAnomaly = flowAnomalyQ.data ?? null
 
@@ -28,6 +30,7 @@ export default function MarketOverviewCards({ onKosdaq, onStockClick }) {
   return (
     <div className="m-font market-overview">
       <RegimeCard regime={regime} loading={regimeQ.isPending} onKosdaq={onKosdaq} />
+      <ForeignMomentumCard data={foreignQ.data ?? null} loading={foreignQ.isPending} />
       <PremarketOutlookCard data={premarket} />
       <VolRegimeCard data={volRegime} />
       <FlowAnomalyCard

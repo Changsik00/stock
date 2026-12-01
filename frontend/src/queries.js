@@ -12,6 +12,7 @@ import {
   fetchExpiryCumulative,
   fetchFlowAnomaly,
   fetchAuctionAnomaly,
+  fetchForeignMomentum,
   fetchFlowConsistency,
   fetchFlowLive,
   fetchFlowPath,
@@ -54,6 +55,7 @@ export const qk = {
   regime: () => ['market', 'regime'],
   flowAnomaly: () => ['market', 'flow-anomaly'],
   auctionAnomaly: (days) => ['market', 'auction-anomaly', days],
+  foreignMomentum: () => ['market', 'foreign-momentum'],
   marketSeries: (market, days) => ['market', 'series', market, days],
   intraday: (market, interval) => ['market', 'intraday', market, interval],
   macroFund: (ids, days) => ['market', 'macro-fund', ids, days],
@@ -83,6 +85,11 @@ export function useRegime() {
 export function useFlowAnomaly() {
   return useQuery({ queryKey: qk.flowAnomaly(), queryFn: () => fetchFlowAnomaly(), refetchInterval: POLL_60S, enabled: !STATIC_DATA })
 }
+// 외국인 지금 흐름(Phase 5.137) — 서버 캐시 30초라 클라이언트도 30초마다 갱신
+export function useForeignMomentum() {
+  return useQuery({ queryKey: qk.foreignMomentum(), queryFn: () => fetchForeignMomentum(), refetchInterval: 30_000, enabled: !STATIC_DATA })
+}
+
 export function useAuctionAnomaly(days = 60) {
   return useQuery({ queryKey: qk.auctionAnomaly(days), queryFn: () => fetchAuctionAnomaly(days), refetchInterval: POLL_60S, enabled: !STATIC_DATA })
 }

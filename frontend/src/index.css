@@ -2757,3 +2757,27 @@ button.fa-row:hover { background: var(--chip-bg); }
 @media (min-width: 640px) {
   .vr-card.au-skel[aria-busy='true'] { min-height: 750px; }
 }
+
+/* ===== 외국인 지금 흐름 카드 (Phase 5.137) — 토큰만 사용. 매수=--up, 매도=--down, 관망=회색 ===== */
+.fm-row { display: flex; flex-direction: column; gap: var(--sp-2); padding-bottom: var(--sp-3); }
+.fm-row + .fm-row { padding-top: var(--sp-3); border-top: 1px solid var(--border); }
+.fm-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); }
+.fm-label { font-size: var(--fs-body); font-weight: 600; }
+.fm-chip { font-size: var(--fs-label); border: 1px solid currentColor; border-radius: 999px; padding: 1px var(--sp-2); white-space: nowrap; }
+.fm-chip.up, .fm-num.up { color: var(--up); }
+.fm-chip.down, .fm-num.down { color: var(--down); }
+.fm-chip.flat, .fm-num.flat { color: var(--text-secondary); }
+.fm-nums { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-5); }
+.fm-stat { display: flex; align-items: baseline; gap: var(--sp-2); }
+.fm-k { font-size: var(--fs-label); color: var(--text-secondary); }
+.fm-num { font-size: var(--fs-title); font-weight: 700; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.fm-bars { display: block; width: 100%; max-width: 100%; height: 44px; }
+.fm-axis { display: flex; justify-content: space-between; margin-top: calc(-1 * var(--sp-1)); font-size: var(--fs-label); color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.fm-base { stroke: var(--border); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.fm-bar.up { fill: var(--up); }
+.fm-bar.down { fill: var(--down); }
+.fm-bar.partial { opacity: 0.45; }
+.fm-cum { font-size: var(--fs-label); color: var(--text-secondary); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.fm-foot { margin: var(--sp-2) 0 0; padding-top: var(--sp-3); border-top: 1px solid var(--border); font-size: var(--fs-label); line-height: 1.5; color: var(--text-secondary); }
+.fm-prev { font-size: var(--fs-label); color: var(--text-secondary); border: 1px solid var(--border); border-radius: 999px; padding: 1px var(--sp-2); white-space: nowrap; }
+.vr-card.fm-skel[aria-busy='true'] { min-height: 420px; }
