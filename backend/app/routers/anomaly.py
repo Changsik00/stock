@@ -45,7 +45,10 @@ async def _today_values(session: AsyncSession) -> dict:
     db_date = (await session.execute(select(func.max(ValueRank.date)))).scalar()
     cache = flow_rank_router._value_rank_live_cache.get("data")  # 읽기만 — 외부 호출 없음
     cache_date = None
-    if cache and cache.get("rows") and cache.get("date"):
+    # 2026-12-01 실측: 아침 08:00 무렵 네이버 순위는 새 날 기준으로 초기화돼 거래대금이 전부 0인데 날짜는
+    # 직전 거래일로 온다. 이런 캐시를 쓰면 전 종목 판정 불가(evaluated 0)로 카드가 비므로, 거래대금이 하나라도
+    # 양수인 캐시만 쓴다(아니면 DB 확정 value_rank로 폴백).
+    if cache and cache.get("rows") and cache.get("date") and any((r.get("value") or 0) > 0 for r in cache["rows"]):
         cache_date = dt.date.fromisoformat(cache["date"][:10])
     if cache_date and (db_date is None or cache_date >= db_date):
         rows = [

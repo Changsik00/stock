@@ -13,7 +13,7 @@ from httpx import ASGITransport, AsyncClient
 
 from app.db import async_session_factory, engine
 from app.main import app
-from app.models import ShortSellingStock, Stock, StockFlow, StockOhlcv
+from app.models import ShortSellingStock, Stock, StockFlow, StockOhlcv, ValueRank
 from app.routers import anomaly as router_mod
 from app.routers import flow_rank as flow_rank_router
 
@@ -27,6 +27,7 @@ async def _clear() -> None:
     async with async_session_factory() as session:
         for model in (StockOhlcv, StockFlow, ShortSellingStock):
             await session.execute(model.__table__.delete().where(model.code.in_(CODES)))
+        await session.execute(ValueRank.__table__.delete().where(ValueRank.code.in_(CODES)))
         await session.execute(Stock.__table__.delete().where(Stock.code.in_(CODES)))
         await session.commit()
 
@@ -42,6 +43,50 @@ async def _clean(monkeypatch):
     flow_rank_router._value_rank_live_cache.update(saved)
     router_mod._cache.update({"ts": 0.0, "data": None})
     await engine.dispose()
+
+
+async def _seed_day() -> None:
+    async with async_session_factory() as session:
+        for code in CODES:
+            session.add(Stock(code=code, name=f"가짜{code}", market="KOSPI", is_etf=False))
+        await session.flush()
+        for d in HIST:
+            for code in CODES:
+                session.add(StockOhlcv(code=code, date=d, open=10_000, high=10_000, low=10_000, close=10_000, volume=1_000_000))
+        session.add(StockFlow(code=SELL, date=DAY, investor="외국인", net_value=-2_000))
+        session.add(StockFlow(code=SELL, date=DAY, investor="기관계", net_value=-9_000))
+        session.add(StockFlow(code=BUY, date=DAY, investor="외국인", net_value=8_000))
+        session.add(StockFlow(code=BUY, date=DAY, investor="기관계", net_value=3_000))
+        session.add(StockFlow(code=QUIET, date=DAY, investor="외국인", net_value=100))
+        session.add(StockFlow(code=QUIET, date=DAY, investor="기관계", net_value=100))
+        for rank, (code, value) in enumerate([(SELL, 30_000), (BUY, 25_000), (QUIET, 10_000)], start=1):
+            session.add(ValueRank(date=DAY, market="kospi", rank=rank, code=code, name=f"가짜{code}", value=value, change_rate=0, is_etf=False))
+        await session.commit()
+
+
+async def test_premarket_zeroed_live_cache_falls_back_to_db():
+    """2026-12-01 실측 재현: 아침 08:00 네이버 순위가 새 날 기준으로 초기화돼 거래대금이 전부 0인데 날짜는
+    직전 거래일(DB와 같은 날)로 온다. 그 캐시를 '장중 최신'으로 믿으면 전 종목 판정 불가(evaluated 0)로 카드가 빈다.
+    → 거래대금이 전부 0인 라이브 캐시는 버리고 DB 확정 value_rank를 써야 한다."""
+    await _seed_day()
+    flow_rank_router._value_rank_live_cache.update(
+        ts=0.0,
+        data={
+            "date": DAY.isoformat(),
+            "market_closed": True,
+            "cached_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+            "rows": [
+                {"market": "kospi", "code": c, "name": "x", "value": 0, "change_rate": 0.0, "is_etf": False}
+                for c in CODES
+            ],
+        },
+    )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        res = await client.get("/api/markets/flow-anomaly")
+    body = res.json()
+    assert body["source"] == "value_rank"
+    assert body["evaluated"] == 3
+    assert [r["code"] for r in body["sell"]] == [SELL] and [r["code"] for r in body["buy"]] == [BUY]
 
 
 async def test_flow_anomaly_splits_sell_buy_and_skips_quiet():
