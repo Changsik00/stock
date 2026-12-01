@@ -214,7 +214,7 @@ logger = logging.getLogger(__name__)
 # 별개로 추가 적용된다 — 둘 다 통과해야 매수 가능
 # (quant/auto_trade_rules.check_entry_budget). 실제 매수는 항상 이 값과
 # MAX_ORDER_NOTIONAL_KRW 중 더 작은 쪽이 사실상의 상한이 된다.
-AUTO_TRADE_TOTAL_BUDGET_KRW = 50_000  # Phase 5.122: 25,000 -> 50,000(1주 고정 폐지, 5만원 한도 내 최대 수량)
+AUTO_TRADE_TOTAL_BUDGET_KRW = 1_000_000  # Phase 5.122: 25,000 -> 50,000(1주 고정 폐지) / Phase 5.138(2026-12-01 사용자 요청): 50,000 -> 1,000,000
 
 # 2026-08-21(PLAN.md §5.73, 사용자 지적 — "정보가 장황하기만 하지 유의미한
 # 정보를 제공한다고 생각하지는 않아") — 매매일지(`GET /api/auto-trade/log`)

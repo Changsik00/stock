@@ -21,6 +21,29 @@ from app.clients.kiwoom import (
 )
 from app.collectors import auto_trader
 from app.quant import auto_trade_rules as rules
+from app.routers import auto_trade as auto_trade_router
+
+# Phase 5.138(2026-12-01): 실제 한도는 100만원으로 올렸다. 아래 수량·캡 로직 테스트는 한도 값과 무관한
+# 산식/가드를 검증하므로 한도를 5만원으로 고정해 돌린다(실제 설정값은 test_real_caps_are_1m에서 확인).
+REAL_BUY_CAP = MAX_ORDER_NOTIONAL_KRW
+REAL_SELL_CAP = SELL_MAX_ORDER_NOTIONAL_KRW
+REAL_BUDGET = auto_trader.AUTO_TRADE_TOTAL_BUDGET_KRW
+
+
+@pytest.fixture(autouse=True)
+def _caps_50k(monkeypatch):
+    monkeypatch.setattr(kiwoom_mod, "MAX_ORDER_NOTIONAL_KRW", 50_000)
+    monkeypatch.setattr(kiwoom_mod, "SELL_MAX_ORDER_NOTIONAL_KRW", 100_000)
+    monkeypatch.setattr(auto_trader, "MAX_ORDER_NOTIONAL_KRW", 50_000)
+    monkeypatch.setattr(auto_trader, "AUTO_TRADE_TOTAL_BUDGET_KRW", 50_000)
+    monkeypatch.setattr(auto_trade_router, "MAX_ORDER_NOTIONAL_KRW", 50_000)  # 수동 매수 경로
+    monkeypatch.setattr(auto_trade_router, "AUTO_TRADE_TOTAL_BUDGET_KRW", 50_000)
+
+
+def test_real_caps_are_1m():
+    assert REAL_BUY_CAP == 1_000_000
+    assert REAL_BUDGET == 1_000_000
+    assert REAL_SELL_CAP == 2 * REAL_BUY_CAP == 2_000_000
 
 # ---------------- 순수 함수: 수량 산식 ----------------
 
@@ -51,10 +74,6 @@ def test_compute_order_qty_zero_limits_block():
 
 def test_compute_order_qty_budget_smaller_than_cap():
     assert rules.compute_order_qty(10_000, 50_000, 25_000, 100_000) == 2
-
-
-def test_total_budget_is_50k_now():
-    assert auto_trader.AUTO_TRADE_TOTAL_BUDGET_KRW == 50_000
 
 
 @pytest.mark.parametrize(
@@ -89,7 +108,6 @@ def _client_with_fake_call_tr(responses=None):
 
 
 async def test_sell_cap_allows_up_to_double_buy_cap():
-    assert SELL_MAX_ORDER_NOTIONAL_KRW == 2 * MAX_ORDER_NOTIONAL_KRW == 100_000
     client, calls = _client_with_fake_call_tr({"ord_no": "1"})
     await client.place_sell_order("0167A0", 4, 13_000)  # 52,000: 매수 캡은 넘지만 매도 캡 이내
     assert calls[0][0] == "kt10001"
