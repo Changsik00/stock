@@ -224,9 +224,43 @@ def _decorate_rules(rules: list[dict], entry_price: float | None, peak: float | 
     return out
 
 
+def _fmt_pct(v: float) -> str:
+    """소수 한 자리가 필요 없으면 정수로(1.0 -> '1', 0.5 -> '0.5')."""
+    return f"{v:g}"
+
+
+def engine_rule_rows(rules=_engine_rules) -> dict:
+    """엔진 고정 규칙을 사람이 읽는 문장으로 직렬화한다(표시 전용 순수 함수 — 판정·주문 로직과 무관).
+
+    `rules`는 auto_trade_rules 모듈(테스트에서 상수를 바꾼 가짜를 넘길 수 있다). 값은 모두 상수에서 만든다.
+    Returns ``{"rows": [{key,label,value}], "summary": str}``."""
+    hm = lambda t: t.strftime("%H:%M")  # noqa: E731
+    stop = _fmt_pct(abs(rules.STOP_LOSS_PCT))
+    stop_risk = _fmt_pct(abs(rules.STOP_LOSS_PCT_RISK_ALERT))
+    act = _fmt_pct(rules.TRAIL_ACTIVATE_PCT)
+    giveback = _fmt_pct(rules.TRAIL_GIVEBACK_PCT)
+    open_end, close_start = hm(rules.ENTRY_BLOCK_OPEN_END), hm(rules.ENTRY_BLOCK_CLOSE_START)
+    eod = hm(rules.EOD_FORCED_EXIT_START)
+    win = f"{open_end}~{close_start}"
+    rows = [
+        {"key": "entry", "label": "진입 조건", "value": "이동평균 골든크로스와 거래량 급증이 최근 1분봉에서 함께 나올 때"},
+        {"key": "entry_time", "label": "진입 시간", "value": f"정규장 {win}에만 신규 진입합니다. 그 밖의 시간에도 손절·청산은 항상 작동합니다."},
+        {"key": "stop", "label": "손절", "value": f"진입가 대비 −{stop}% 이하면 보유 상태와 무관하게 즉시 매도합니다."},
+        {"key": "trail", "label": "트레일링 청산", "value": f"진입가 +{act}%에 닿으면 트레일 모드로 바뀌고, 이후 고점 대비 −{giveback}% 이상 내려오면 매도합니다."},
+        {"key": "overnight", "label": f"{eod} 오버나잇 판단", "value": f"{eod} 이후 보유 중이면 평가손익 플러스·트레일 모드·{eod} 코스피 외국인 현물 장중 순매수 플러스를 모두 만족할 때만 다음 날까지 보유하고, 하나라도 아니면 청산합니다."},
+        {"key": "risk", "label": "리스크 경보 연동", "value": f"리스크 경보가 켜져 있으면 신규 진입을 하지 않고, 보유 중 손절선을 −{stop_risk}%로 줄입니다. {eod} 이후에는 무조건 청산합니다."},
+        {"key": "flow", "label": "수급 반전 조기청산", "value": "진입 시점 외국인 현물 순매수 방향이 반대로 바뀌면 가격과 무관하게 조기 청산합니다."},
+    ]
+    summary = f"진입 {win} 골든크로스+거래량 급증 · 손절 −{stop}% · +{act}% 후 고점 −{giveback}% 반납 청산"
+    return {"rows": rows, "summary": summary}
+
+
 def _engine_rule_constants() -> dict:
     """엔진 고정 규칙 값(표시용) — auto_trade_rules 상수를 그대로 노출한다(읽기 전용)."""
+    view = engine_rule_rows()
     return {
+        "rule_rows": view["rows"],
+        "rule_summary": view["summary"],
         "stop_loss_pct": abs(_engine_rules.STOP_LOSS_PCT),
         "stop_loss_pct_risk_alert": abs(_engine_rules.STOP_LOSS_PCT_RISK_ALERT),
         "trail_activate_pct": _engine_rules.TRAIL_ACTIVATE_PCT,
@@ -785,6 +819,14 @@ async def manual_buy_auto_trade(
             },
             order_response=order_response,
         )
+
+        # Phase 5.149B — 수동 매수 시점의 매수 환경 체크리스트 기록(백그라운드, 실패해도 주문·응답에 영향 없음).
+        try:
+            from .trade_checklist import schedule_snapshot
+
+            schedule_snapshot(code, "auto_manual", None)
+        except Exception:  # noqa: BLE001 - 기록은 부가 기능
+            pass
 
         return _serialize_state(state, current_price=order_price)
 

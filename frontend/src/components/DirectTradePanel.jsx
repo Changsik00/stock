@@ -1,15 +1,19 @@
+import BuyChecklist from './BuyChecklist'
 import { useEffect, useRef, useState } from 'react'
 import { analyzeDirectRules, directBuy, directSell, fetchDirectState, toggleDirectTrade, updateDirectRules } from '../api'
 import { useMonitorWatchlist } from '../queries'
 import { describeRules, hasStop } from '../exitRules'
 import Modal from './Modal'
-import { Collapsible, RuleEditor } from './ManualTradePanel'
+import ManualBuyBox, { Collapsible, RuleEditor } from './ManualTradePanel'
+import { SectionCard } from './TradeSection'
 
-// ② 직접 매매(모니터 종목) — Phase 5.142 2단계. 실계좌 주문 경로다.
+// ② 수동매매 — Phase 5.142 2단계(직접 매매) + 5.149 재구성. 실계좌 주문 경로다.
 // 주문은 항상 "미리보기 → 확인창 → 주문" 두 단계(서버도 acknowledge 없이는 주문하지 않는다). 자동매매(0167A0)와는
-// 스위치·포지션·기록이 모두 별개이며, 0167A0은 여기서 고를 수 없다.
+// 스위치·포지션·기록이 모두 별개다. 0167A0(자동매매 대상)은 목록에 함께 보이지만 직접매매 경로가 아니라
+// 자동매매 수동 매수 경로(ManualBuyBox → POST /api/auto-trade/manual-buy)로 주문하고, 포지션은 ①이 관리한다.
 
 const AUTO_CODE = '0167A0'
+const MARKET_LABEL = { KOSPI: '코스피', KOSDAQ: '코스닥', ETF: 'ETF' }
 const SELECTED_KEY = 'direct-trade-rules-selected'
 export const PRESELECT_KEY = 'direct-trade.preselect'
 const numFmt = new Intl.NumberFormat('ko-KR')
@@ -17,6 +21,9 @@ const MINUS = '−'
 const KST_TIME = new Intl.DateTimeFormat('ko-KR', {
   timeZone: 'Asia/Seoul', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
 })
+
+const KST_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' })
+const KST_HM = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', hour: '2-digit', minute: '2-digit', hour12: false })
 
 const won = (v) => (v === null || v === undefined ? '-' : `${numFmt.format(Math.round(v))}원`)
 const manwon = (v) => (v % 10000 === 0 ? `${numFmt.format(v / 10000)}만원` : `${numFmt.format(v)}원`)
@@ -56,6 +63,15 @@ const EVENT_LABEL = {
 }
 const WARN_EVENTS = new Set(['buy_failed', 'buy_error', 'buy_unknown', 'sell_failed', 'sell_error', 'sell_unknown', 'exit_deferred'])
 const STATUS_LABEL = { opening: '매수 진행 중', open: '보유 중', closing: '매도 진행 중', closed: '청산 완료', failed: '체결 안 됨' }
+
+const holdingOfStatus = (status) => status === 'holding' || status === 'trailing'
+
+// 자동매매 주문 수량 설정 한 줄 — ① 설정의 값을 그대로 읽는다.
+function autoSizeText(target) {
+  if (!target) return '-'
+  if (target.order_mode === 'fixed_qty' && target.order_fixed_qty != null) return `${numFmt.format(target.order_fixed_qty)}주 고정`
+  return `1회 ${manwon(target.order_amount_effective ?? target.max_order_notional ?? 50000)} 한도 내 최대 수량`
+}
 
 function loadSelected() {
   const dflt = [{ kind: 'stop_loss_pct', value: 2 }, { kind: 'take_profit_pct', value: 3 }]
@@ -115,6 +131,7 @@ function BuyConfirm({ pv, busy, error, onCancel, onConfirm }) {
           ['주문', `${numFmt.format(pv.qty)}주 × ${won(pv.price)} = ${won(pv.notional)}`],
           ['가격 방식', pv.price_mode === 'best' ? '매도 1호가(바로 체결 시도)' : '지정가'],
           ['청산 조건', pv.rules_text],
+          ...(pv.adjusted ? [['입력 → 맞춤', `${pv.adjusted.text}`, 'at-warn-text']] : []),
           ['오늘 남은 한도', `${won(pv.remaining_today)} → 주문 후 ${won(pv.remaining_after)}`],
           ['쓸 수 있는 돈', `${won(pv.usable_cash)} (주문가능 ${won(pv.orderable_cash)} − 자동매매 몫 ${won(pv.auto_reserve)})`],
         ]}
@@ -237,7 +254,7 @@ function PositionRow({ p, onChanged, onSellPreview, notify }) {
             direct
           />
           <div className="at-row at-row-start">
-            <button type="button" className="btn btn-primary btn-sm" disabled={busy || nErr > 0 || stale} onClick={() => save(false)}>
+            <button type="button" className="btn btn-secondary btn-sm" disabled={busy || nErr > 0 || stale} onClick={() => save(false)}>
               {busy ? '저장 중…' : '조건 저장'}
             </button>
           </div>
@@ -275,16 +292,21 @@ function LogTable({ rows }) {
   )
 }
 
-export default function DirectTradePanel() {
+export default function DirectTradePanel({ autoState = null, onAutoBuy, autoBuyBusy = false, autoBuyNotice = null }) {
   const [state, setState] = useState(null)
   const [stateError, setStateError] = useState(null)
   const [toggleBusy, setToggleBusy] = useState(false)
   const [notice, setNotice] = useState(null)
   const watchQ = useMonitorWatchlist()
-  const items = (watchQ.data?.items || []).filter((i) => i.code !== AUTO_CODE)
+  const watchItems = (watchQ.data?.items || []).filter((i) => i.code !== AUTO_CODE)
+  // 자동매매 대상(0167A0) — 엔진이 보유 중이거나 주문 진행 중이면 목록에서 비활성(사유 표시).
+  const autoTarget = autoState?.target
+  const autoBlock = !autoState ? null : autoState.status === 'idle' ? null : holdingOfStatus(autoState.status) ? '보유 중 — ①에서 관리' : '주문 진행 중'
+  const autoItem = autoTarget ? { code: AUTO_CODE, name: autoTarget.name, market: 'ETF', price: Number(autoState.reference_price) > 0 ? Number(autoState.reference_price) : null, flu_rt: null, auto: true, blocked: autoBlock } : null
+  const items = autoItem ? [...watchItems, autoItem] : watchItems
 
   const [code, setCode] = useState('')
-  const [sizeMode, setSizeMode] = useState('qty') // qty | amount
+  const [sizeMode, setSizeMode] = useState('qty') // qty | amount | max
   const [sizeVal, setSizeVal] = useState('')
   const [priceMode, setPriceMode] = useState('best') // best | limit
   const [limitVal, setLimitVal] = useState('')
@@ -337,14 +359,18 @@ export default function DirectTradePanel() {
 
   // 선택이 없거나 목록에서 사라졌으면 첫 종목으로
   useEffect(() => {
-    if (items.length && !items.some((i) => i.code === code) && !code) setCode(items[0].code)
-  }, [items.length]) // eslint-disable-line react-hooks/exhaustive-deps
+    const usable = items.filter((i) => !i.blocked)
+    if (usable.length && !code) setCode(usable[0].code)
+    // 0167A0을 고른 뒤 엔진이 보유 중으로 바뀌면(매수 직후) 다른 종목으로 돌려놓는다.
+    if (code === AUTO_CODE && autoBlock && usable.length) setCode(usable[0].code)
+  }, [items.length, autoBlock]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const selected = items.find((i) => i.code === code) || null
+  const isAuto = code === AUTO_CODE
   const enabled = !!state?.enabled
   const lim = state?.limits
   const cash = state?.cash
-  const { analysis, stale, failed } = useDirectAnalysis(code, rules)
+  const { analysis, stale, failed } = useDirectAnalysis(isAuto ? '' : code, rules)
   const nErr = analysis?.errors?.length || 0
 
   const handleToggle = async () => {
@@ -363,7 +389,7 @@ export default function DirectTradePanel() {
 
   const buildBody = (acknowledge) => ({
     code,
-    ...(sizeMode === 'qty' ? { qty: Number(sizeVal) } : { amount: Number(sizeVal) }),
+    ...(sizeMode === 'max' ? { max: true } : sizeMode === 'qty' ? { qty: Number(sizeVal) } : { amount: Number(sizeVal) }),
     price_mode: priceMode,
     ...(priceMode === 'limit' ? { limit_price: Number(limitVal) } : {}),
     rules,
@@ -374,13 +400,15 @@ export default function DirectTradePanel() {
     setFormError(null)
     setNotice(null)
     if (!code) return setFormError('종목을 고르세요.')
-    if (!(Number(sizeVal) >= 1) || !Number.isInteger(Number(sizeVal))) return setFormError(sizeMode === 'qty' ? '수량은 1 이상의 정수로 입력하세요.' : '금액은 1 이상의 정수(원)로 입력하세요.')
+    if (sizeMode !== 'max' && !(Number(sizeVal) >= 1) || !Number.isInteger(Number(sizeVal))) return setFormError(sizeMode === 'qty' ? '수량은 1 이상의 정수로 입력하세요.' : '금액은 1 이상의 정수(원)로 입력하세요.')
     if (priceMode === 'limit' && !(Number(limitVal) >= 1)) return setFormError('지정가를 입력하세요.')
     setChecking(true)
     try {
       const r = await directBuy(buildBody(false))
       setOrderError(null)
-      setBuyPv({ pv: r.preview, body: buildBody(true) })
+      // 확정은 미리보기가 정한 수량 그대로(가격이 바뀌어도 미리보기보다 많이 사지 않는다)
+      const { amount: _a, max: _m, ...rest } = buildBody(true)
+      setBuyPv({ pv: r.preview, body: { ...rest, qty: r.preview.qty } })
     } catch (e) {
       setFormError(e.message)
     } finally {
@@ -432,137 +460,188 @@ export default function DirectTradePanel() {
   }
 
   const positions = state?.positions || []
-  const closed = state?.recent_closed || []
-  const usableText = cash?.usable == null ? (cash?.error || '조회 중') : `${won(cash.usable)}(자동매매 몫 ${won(cash.auto_reserve)} 제외)`
+  // 청산 완료는 ③ 기록·성적에 있으므로 여기서는 체결 안 된 주문만 남긴다.
+  const failedOrders = (state?.recent_closed || []).filter((p) => p.status === 'failed')
+  const usableText = cash?.usable == null ? (cash?.error || '조회 중') : won(cash.usable)
 
-  return (
-    <section className="at-card dt-card" ref={rootRef} aria-label="직접 매매">
-      <div className="at-head-row">
-        <h2 className="mt-title">② 직접 매매 (모니터 종목)</h2>
-        <span className="badge badge-warn at-badge">실주문</span>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={enabled}
-          aria-label="직접 매매"
-          className={`at-switch dt-switch ${enabled ? 'is-on' : ''}`}
-          disabled={toggleBusy || !state}
-          onClick={handleToggle}
-        >
-          <span className="at-switch-track" aria-hidden="true"><span className="at-switch-thumb" /></span>
-          <span className="at-switch-text">{enabled ? '직접 매매 켜짐' : '직접 매매 꺼짐'}</span>
-        </button>
-      </div>
-      <p className="at-desc">
-        모니터 관심 종목을 직접 사고, 청산 조건에 닿으면 자동으로 팝니다. 0167A0은 ①에서만 거래됩니다. 스위치는 꺼진 상태로 시작하며 자동으로 켜지지 않습니다.
-      </p>
-      {stateError && <div className="state" role="alert">직접 매매 상태 조회 실패: {stateError}</div>}
-      {notice && <div className="at-sub at-notice" role="status">{notice}</div>}
+  // 주문 기록 접이식 요약 — 오늘(KST) 건수 + 마지막 한 건(시각·종목·결과).
+  const logRows = state?.log || []
+  const todayKst = KST_DAY.format(new Date())
+  const todayLogs = logRows.filter((r) => r.ts && KST_DAY.format(new Date(r.ts)) === todayKst)
+  const lastLog = logRows[0] || null
+  const logSummary = !state
+    ? '불러오는 중…'
+    : lastLog
+      ? `오늘 ${todayLogs.length}건 · 마지막 ${KST_HM.format(new Date(lastLog.ts))} ${lastLog.code === '-' ? '' : `${lastLog.code} `}${EVENT_LABEL[lastLog.event_type] || lastLog.event_type}`
+      : '기록 없음'
 
-      {state && (
-        <div className="dt-limits">
-          <span>
-            오늘 남은 한도 <b>{manwon(lim.remaining_today)}</b>
-          </span>
-          <span>쓸 수 있는 돈 <b>{usableText}</b></span>
-          <span className={state.window_open ? '' : 'at-warn-text'}>
-            {state.window_open ? '지금 주문 가능' : '지금은 주문 시간이 아님'} · {state.window_text.replace('주문 가능 시간은 ', '').replace('입니다.', '')}
-          </span>
-          <span className="at-sub-inline">1건 최대 {manwon(lim.per_order)} · 하루 {manwon(lim.daily)}</span>
-        </div>
-      )}
-
-      <div className="at-block dt-form">
-        <div className="at-k">종목 · 수량 · 가격</div>
-        {watchQ.isPending ? (
-          <div className="mt-skel dt-skel" aria-hidden="true" />
-        ) : items.length === 0 ? (
-          <div className="at-sub">모니터 탭에 관심 종목이 없습니다. 모니터 탭에서 종목을 추가하면 여기서 고를 수 있습니다.</div>
-        ) : (
-          <>
-            <div className="at-add">
-              <select className="er-input dt-select" aria-label="종목" value={code} onChange={(e) => setCode(e.target.value)}>
-                {items.map((i) => (
-                  <option key={i.code} value={i.code}>{i.name} {i.code}</option>
-                ))}
-              </select>
-              {selected && (
-                <span className="dt-quote">
-                  {selected.price == null ? <span className="dt-na">시세 없음</span> : won(selected.price)} <Delta value={selected.flu_rt} />
+  const hero = (
+    <>
+      {watchQ.isPending ? (
+        <div className="mt-skel dt-skel" aria-hidden="true" />
+      ) : items.length === 0 ? (
+        <div className="at-sub">모니터 탭에 관심 종목이 없습니다. 모니터 탭에서 종목을 추가하면 여기서 고를 수 있습니다.</div>
+      ) : (
+        <>
+          <label className="at-k" htmlFor="dt-code">종목</label>
+          <select id="dt-code" className="er-input dt-select" value={code} onChange={(e) => setCode(e.target.value)}>
+            {items.map((i) => (
+              <option key={i.code} value={i.code} disabled={!!i.blocked} className={i.blocked ? 'dt-opt-off' : ''}>
+                {MARKET_LABEL[i.market] ? `[${MARKET_LABEL[i.market]}] ` : ''}{i.name} {i.code}{i.auto ? ' · 자동매매 대상' : ''}{i.blocked ? ` (${i.blocked})` : ''}
+              </option>
+            ))}
+          </select>
+          {selected && (
+            <div className="dt-quote">
+              <span className="at-hero">{selected.price == null ? <span className="dt-na">시세 없음</span> : won(selected.price)}</span>
+              <Delta value={selected.flu_rt} />
+            </div>
+          )}
+          {state && (
+            <div className="dt-limits">
+              <span>쓸 수 있는 돈 <b>{usableText}</b></span>
+              {isAuto ? (
+                <span>주문 수량 <b>{autoSizeText(autoTarget)}</b></span>
+              ) : (
+                <span>오늘 남은 한도 <b>{manwon(lim.remaining_today)}</b></span>
+              )}
+              {!isAuto && (
+                <span className={state.window_open ? '' : 'at-warn-text'}>
+                  {state.window_open ? '지금 주문 가능' : '지금은 주문 시간이 아님'} · {state.window_text.replace('주문 가능 시간은 ', '').replace('입니다.', '')}
                 </span>
               )}
             </div>
-            <div className="at-row at-row-start" role="group" aria-label="입력 방식">
-              <button type="button" className={`toggle-chip ${sizeMode === 'qty' ? 'active' : ''}`} aria-pressed={sizeMode === 'qty'} onClick={() => { setSizeMode('qty'); setSizeVal('') }}>수량(주)</button>
-              <button type="button" className={`toggle-chip ${sizeMode === 'amount' ? 'active' : ''}`} aria-pressed={sizeMode === 'amount'} onClick={() => { setSizeMode('amount'); setSizeVal('') }}>금액(원)</button>
-              <input
-                className="er-input dt-num"
-                type="number"
-                inputMode="numeric"
-                min="1"
-                step={sizeMode === 'qty' ? 1 : 1000}
-                placeholder={sizeMode === 'qty' ? '수량' : '금액(원)'}
-                aria-label={sizeMode === 'qty' ? '수량(주)' : '금액(원)'}
-                value={sizeVal}
-                onChange={(e) => setSizeVal(e.target.value)}
-              />
-            </div>
-            <div className="at-row at-row-start" role="group" aria-label="가격 방식">
-              <button type="button" className={`toggle-chip ${priceMode === 'best' ? 'active' : ''}`} aria-pressed={priceMode === 'best'} onClick={() => setPriceMode('best')}>매도 1호가</button>
-              <button type="button" className={`toggle-chip ${priceMode === 'limit' ? 'active' : ''}`} aria-pressed={priceMode === 'limit'} onClick={() => setPriceMode('limit')}>지정가</button>
-              {priceMode === 'limit' && (
+          )}
+        </>
+      )}
+    </>
+  )
+
+  return (
+    <SectionCard
+      title="② 수동매매"
+      ariaLabel="수동매매"
+      source="manual"
+      innerRef={rootRef}
+      aside={
+        <>
+          <span className="badge badge-warn">실주문</span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={enabled}
+            aria-label="직접 매매"
+            className={`at-switch dt-switch ${enabled ? 'is-on' : ''}`}
+            disabled={toggleBusy || !state}
+            onClick={handleToggle}
+          >
+            <span className="at-switch-track" aria-hidden="true"><span className="at-switch-thumb" /></span>
+            <span className="at-switch-text">{enabled ? '직접 매매 켜짐' : '직접 매매 꺼짐'}</span>
+          </button>
+        </>
+      }
+      hero={hero}
+    >
+      {stateError && <div className="state" role="alert">직접 매매 상태 조회 실패: {stateError}</div>}
+      {notice && <div className="at-sub at-notice" role="status">{notice}</div>}
+
+      {code && <BuyChecklist code={code} />}
+
+      {items.length > 0 && (
+        <div className="at-block dt-form">
+          {isAuto ? (
+            <>
+              <div className="at-sub">
+                수량은 ① 설정을 따릅니다(현재 {autoSizeText(autoTarget)}). 자동매매 엔진이 켜져 있어야 하고, 매도 1호가로 주문합니다. 직접 매매 스위치와는 무관합니다.
+              </div>
+              <ManualBuyBox state={autoState} onBuy={onAutoBuy} buyBusy={autoBuyBusy} buyNotice={autoBuyNotice} />
+            </>
+          ) : (
+            <>
+              <div className="at-k">수량 · 가격</div>
+              <div className="at-row at-row-start dt-row0" role="group" aria-label="입력 방식">
+                <button type="button" className={`toggle-chip ${sizeMode === 'qty' ? 'active' : ''}`} aria-pressed={sizeMode === 'qty'} onClick={() => { setSizeMode('qty'); setSizeVal('') }}>수량(주)</button>
+                <button type="button" className={`toggle-chip ${sizeMode === 'amount' ? 'active' : ''}`} aria-pressed={sizeMode === 'amount'} onClick={() => { setSizeMode('amount'); setSizeVal('') }}>금액(원)</button>
+                <button type="button" className={`toggle-chip ${sizeMode === 'max' ? 'active' : ''}`} aria-pressed={sizeMode === 'max'} onClick={() => { setSizeMode('max'); setSizeVal('') }}>최대</button>
+                {sizeMode === 'max' ? (
+                  <span className="dt-max-val" role="status">
+                    {lim?.max_buy_krw == null ? '최대 금액을 확인할 수 없습니다' : `최대 약 ${won(lim.max_buy_krw)}`}
+                  </span>
+                ) : (
                 <input
                   className="er-input dt-num"
                   type="number"
                   inputMode="numeric"
                   min="1"
-                  placeholder="지정가(원)"
-                  aria-label="지정가(원)"
-                  value={limitVal}
-                  onChange={(e) => setLimitVal(e.target.value)}
+                  step={sizeMode === 'qty' ? 1 : 1000}
+                  placeholder={sizeMode === 'qty' ? '수량' : '금액(원)'}
+                  aria-label={sizeMode === 'qty' ? '수량(주)' : '금액(원)'}
+                  value={sizeVal}
+                  onChange={(e) => setSizeVal(e.target.value)}
                 />
-              )}
-            </div>
-            <div className="at-sub">
-              {priceMode === 'best' ? '주문 시점의 매도 1호가로 냅니다.' : '현재가 ±10% 이내, 호가 단위에 맞는 가격만 받습니다.'} 1건 최대 {manwon(lim?.per_order ?? 300000)}.
-            </div>
-            <Collapsible
-              title="청산 조건"
-              summary={describeRules(rules)}
-              warn={!hasStop(rules) || nErr > 0}
-              badge={analysis && (nErr || analysis.warnings.length) ? { text: [nErr ? `오류 ${nErr}` : '', analysis.warnings.length ? `주의 ${analysis.warnings.length}` : ''].filter(Boolean).join(' · '), error: nErr > 0 } : null}
-              storageKey="direct-cond-open"
-            >
-              <RuleEditor
-                rules={rules}
-                onChange={setRules}
-                base={selected?.price}
-                baseNote="발동가는 현재 시세 기준 예상치이며, 실제 평균 단가에 따라 달라집니다."
-                disabled={orderBusy}
-                analysis={analysis}
-                stale={stale}
-                failed={failed}
-                direct
-              />
-            </Collapsible>
-            <div className="at-row at-row-start">
-              <button type="button" className="btn btn-primary" disabled={!enabled || checking || nErr > 0 || !code} onClick={handlePreview}>
-                {checking ? '확인 중…' : '미리보기'}
-              </button>
-              {!enabled && <span className="at-sub-inline">직접 매매가 꺼져 있어 주문할 수 없습니다. 위 스위치를 켜세요.</span>}
-              {enabled && nErr > 0 && <span className="at-sub-inline at-warn-text">청산 조건 오류 {nErr}건 — 위 '청산 조건'을 펼쳐 고치세요.</span>}
-            </div>
-            {formError && <div className="at-sub at-warn-text" role="alert">{formError}</div>}
-          </>
-        )}
-      </div>
+                )}
+              </div>
+              <div className="at-sub">
+                {lim?.max_buy_krw == null ? '최대 금액을 확인할 수 없습니다' : `최대 ${won(lim.max_buy_krw)}`}
+                {' '}(쓸 수 있는 돈·1건 한도·오늘 남은 한도 중 가장 작은 값). 넘게 입력하면 최대 수량으로 줄여서 미리보기에 보여줍니다.
+              </div>
+              <div className="at-row at-row-start dt-row0" role="group" aria-label="가격 방식">
+                <button type="button" className={`toggle-chip ${priceMode === 'best' ? 'active' : ''}`} aria-pressed={priceMode === 'best'} onClick={() => setPriceMode('best')}>매도 1호가</button>
+                <button type="button" className={`toggle-chip ${priceMode === 'limit' ? 'active' : ''}`} aria-pressed={priceMode === 'limit'} onClick={() => setPriceMode('limit')}>지정가</button>
+                {priceMode === 'limit' && (
+                  <input
+                    className="er-input dt-num"
+                    type="number"
+                    inputMode="numeric"
+                    min="1"
+                    placeholder="지정가(원)"
+                    aria-label="지정가(원)"
+                    value={limitVal}
+                    onChange={(e) => setLimitVal(e.target.value)}
+                  />
+                )}
+              </div>
+              <div className="at-sub">
+                {priceMode === 'best' ? '주문 시점의 매도 1호가로 냅니다.' : '현재가 ±10% 이내, 호가 단위에 맞는 가격만 받습니다.'} 1건 최대 {manwon(lim?.per_order ?? 300000)} · 하루 {manwon(lim?.daily ?? 1000000)}.
+              </div>
+              <Collapsible
+                title="청산 조건"
+                summary={describeRules(rules)}
+                warn={!hasStop(rules) || nErr > 0}
+                badge={analysis && (nErr || analysis.warnings.length) ? { text: [nErr ? `오류 ${nErr}` : '', analysis.warnings.length ? `주의 ${analysis.warnings.length}` : ''].filter(Boolean).join(' · '), error: nErr > 0 } : null}
+                storageKey="direct-cond-open"
+              >
+                <RuleEditor
+                  rules={rules}
+                  onChange={setRules}
+                  base={selected?.price}
+                  baseNote="발동가는 현재 시세 기준 예상치이며, 실제 평균 단가에 따라 달라집니다."
+                  disabled={orderBusy}
+                  analysis={analysis}
+                  stale={stale}
+                  failed={failed}
+                  direct
+                />
+              </Collapsible>
+              <div className="at-row at-row-start">
+                <button type="button" className="btn btn-primary" disabled={!enabled || checking || nErr > 0 || !code} onClick={handlePreview}>
+                  {checking ? '확인 중…' : '미리보기'}
+                </button>
+                {!enabled && <span className="at-sub-inline">직접 매매가 꺼져 있어 주문할 수 없습니다. 위 스위치를 켜세요.</span>}
+                {enabled && nErr > 0 && <span className="at-sub-inline at-warn-text">청산 조건 오류 {nErr}건 — 위 '청산 조건'을 펼쳐 고치세요.</span>}
+              </div>
+            </>
+          )}
+          {formError && <div className="at-sub at-warn-text" role="alert">{formError}</div>}
+        </div>
+      )}
 
       <div className="at-block">
-        <div className="at-k">보유 포지션 (직접 매매)</div>
+        <div className="at-k">보유 포지션</div>
         {!state ? (
           <div className="mt-skel dt-skel" aria-hidden="true" />
         ) : positions.length === 0 ? (
-          <div className="at-sub">직접 매매 보유 포지션 없음</div>
+          <div className="at-sub">보유 포지션 없음 ({AUTO_CODE} 수동 진입 포지션은 ①에서 관리합니다)</div>
         ) : (
           <ul className="dt-pos-list">
             {positions.map((p) => (
@@ -570,27 +649,20 @@ export default function DirectTradePanel() {
             ))}
           </ul>
         )}
-        {closed.length > 0 && (
-          <details className="at-details dt-closed">
-            <summary>최근 청산·미체결 {closed.length}건</summary>
-            <ul className="dt-closed-list">
-              {closed.map((p) => (
-                <li key={p.id} className="at-sub">
-                  {p.name} {p.code} · {STATUS_LABEL[p.status]} · {p.qty}주
-                  {p.exit_price != null && ` · 매도 ${won(p.exit_price)}`}
-                  {p.pnl != null && ` · 추정 손익 ${signed(p.pnl, '원')}`}
-                  {p.exit_reason && ` · ${p.exit_reason}`}
-                </li>
-              ))}
-            </ul>
-          </details>
+        {failedOrders.length > 0 && (
+          <ul className="dt-closed-list" aria-label="체결 안 된 주문">
+            {failedOrders.map((p) => (
+              <li key={p.id} className="at-sub at-warn-text">
+                체결 안 된 주문: {p.name} {p.code} · {p.qty}주{p.exit_reason && ` · ${p.exit_reason}`}
+              </li>
+            ))}
+          </ul>
         )}
       </div>
 
-      <div className="at-block">
-        <div className="at-k">직접 매매 기록 (최신이 위, 자동매매 일지와 별개)</div>
-        <LogTable rows={state?.log || []} />
-      </div>
+      <Collapsible title="주문 기록" summary={logSummary} storageKey="dt-log-open">
+        <LogTable rows={logRows} />
+      </Collapsible>
 
       <Modal open={!!buyPv} onClose={() => !orderBusy && setBuyPv(null)} title="매수 주문 확인" maxWidth={520}>
         {buyPv && <BuyConfirm pv={buyPv.pv} busy={orderBusy} error={orderError} onCancel={() => setBuyPv(null)} onConfirm={handleBuyConfirm} />}
@@ -598,6 +670,6 @@ export default function DirectTradePanel() {
       <Modal open={!!sellPv} onClose={() => !orderBusy && setSellPv(null)} title="지금 팔기 확인" maxWidth={520}>
         {sellPv && <SellConfirm pv={sellPv.pv} busy={orderBusy} error={orderError} onCancel={() => setSellPv(null)} onConfirm={handleSellConfirm} />}
       </Modal>
-    </section>
+    </SectionCard>
   )
 }

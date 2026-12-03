@@ -899,6 +899,9 @@ export const markMonitorAlertsRead = (body) => monitorJson('POST', '/api/monitor
 export const fetchDirectState = () => getJson('/api/direct-trade/state')
 export const toggleDirectTrade = (enabled) => sendJson('POST', '/api/direct-trade/toggle', { enabled })
 // acknowledge=false면 주문 없이 미리보기({preview})만, true면 실제 주문한다.
+// 수동매매 한도 설정(1건·하루, 절대 상한 100만원 — 서버가 검증). 스위치·포지션은 그대로.
+export const setDirectLimits = (max_order_krw, daily_buy_krw) =>
+  sendJson('PUT', '/api/direct-trade/limits', { max_order_krw, daily_buy_krw })
 export const directBuy = (body) => sendJson('POST', '/api/direct-trade/buy', body)
 export const directSell = (positionId, acknowledge = false) =>
   sendJson('POST', '/api/direct-trade/sell', { position_id: positionId, acknowledge })
@@ -911,3 +914,13 @@ export const analyzeDirectRules = (code, rules, { entryPrice, peak } = {}) =>
     ...(entryPrice != null ? { entry_price: entryPrice } : {}),
     ...(peak != null ? { peak } : {}),
   })
+
+// 매매 기록·성적(Phase 5.149, 읽기 전용). scope=all|auto|manual ->
+// { scope, stats:{all|auto|manual:{n,wins,losses,win_rate_pct,cumulative_pnl_krw,avg_pnl_krw,max_loss_krw,avg_hold_minutes,pnl_unknown,small_sample}},
+//   trades:[{key,source,channel,code,name,qty,entry_ts,exit_ts,entry_price,exit_price,pnl_krw,pct_return,exit_reason,hold_minutes}], total, pnl_basis, small_sample_n }
+export const fetchTradeRecords = (scope = 'all', limit = 100) =>
+  getJson(`/api/trade-records?scope=${encodeURIComponent(scope)}&limit=${limit}`)
+
+// 수동매매 매수 환경 체크리스트(Phase 5.149B, 읽기 전용·참고용) ->
+// { code, name, market, asof, items:[{key,label,light:'green'|'yellow'|'red'|'na',value,reason}], note, source_errors? } (총점 없음)
+export const fetchTradeChecklist = (code) => getJson(`/api/trade-checklist/${encodeURIComponent(code)}`)

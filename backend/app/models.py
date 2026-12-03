@@ -1037,6 +1037,9 @@ class DirectTradeState(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    # Phase 5.151 — 사용자 조절 한도(원). NULL이면 코드 기본값. 절대 상한(DIRECT_HARD_CAP_KRW)은 코드에서 항상 별도로 검사한다.
+    max_order_krw: Mapped[int | None] = mapped_column(Integer)
+    daily_buy_krw: Mapped[int | None] = mapped_column(Integer)
     updated_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -1078,3 +1081,20 @@ class DirectTradeLog(Base):
     price: Mapped[float | None] = mapped_column(Numeric(18, 2))
     reason: Mapped[str | None] = mapped_column(Text)
     order_response: Mapped[str | None] = mapped_column(Text)
+
+
+class BuyChecklistSnapshot(Base):
+    """수동매매 주문 시점의 '매수 환경 체크리스트' 항목 값 (Phase 5.149B) — 나중에 수익과의 연관을 검증하기 위한 기록.
+
+    ``source``: 'direct'(직접 매매 buy) | 'auto_manual'(자동매매 manual-buy). ``ref_id``는 direct면
+    DirectPosition.id, auto_manual이면 NULL(포지션 행이 따로 없음). ``items``는 항목 리스트 그대로(총점 없음).
+    기록 실패는 주문을 막지 않는다(호출부 try/except)."""
+
+    __tablename__ = "buy_checklist_snapshot"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    ts: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now(), index=True)
+    code: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
+    source: Mapped[str] = mapped_column(String(20), nullable=False)
+    ref_id: Mapped[int | None] = mapped_column(Integer)
+    items: Mapped[list] = mapped_column(JSONB, nullable=False)

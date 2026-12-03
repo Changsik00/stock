@@ -194,6 +194,7 @@ export const BLOCK_LABEL = {
 
 // 로그 행을 사람이 읽는 한 줄로(원문은 호출부가 펼침 상세로 따로 보여준다).
 export const EVENT_LABEL = {
+  settings_change: '설정 변경',
   entry: '자동 진입',
   trail_activate: '트레일 전환',
   exit_trail: '트레일 청산',

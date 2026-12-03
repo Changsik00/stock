@@ -439,24 +439,156 @@ async def test_window_boundaries_accept(env, when):
     assert r.status_code == 200 and "preview" in r.json()
 
 
-async def test_reject_over_per_order_limit_and_accept_at_limit(env):
+async def test_over_per_order_limit_is_adjusted_not_rejected(env):
+    """Phase 5.151: 1건 한도 초과는 거부하지 않고 허용 최대 수량으로 맞춘다."""
     await switch()
-    r = await post_buy(qty=31)  # 310,000원
-    await assert_rejected(env, r, 400, "1건 한도")
-    r2 = await post_buy(qty=30)  # 정확히 300,000원은 허용
-    assert r2.status_code == 200 and r2.json()["outcome"] == "full"
+    r = await post_buy(qty=31, acknowledge=False)  # 310,000원 -> 30주
+    pv = r.json()["preview"]
+    assert pv["qty"] == 30 and pv["adjusted"]["limited_by"] == "per_order" and pv["adjusted"]["requested_qty"] == 31
+    assert "1건 한도 30만원" in pv["adjusted"]["text"]
+    r2 = await post_buy(qty=31)
+    assert r2.status_code == 200 and r2.json()["outcome"] == "full" and env.world.placed("buy")[0][2] == 30
+    r3 = await post_buy(code=B, qty=15, acknowledge=False)  # 정확히 30만원은 맞춤 없음
+    assert r3.json()["preview"]["adjusted"] is None
 
 
-async def test_reject_daily_total_exceeded(env):
+async def test_amount_over_limit_is_adjusted(env):
+    await switch()
+    r = await post_buy(qty=None, amount=500_000, acknowledge=False)
+    pv = r.json()["preview"]
+    assert pv["qty"] == 30 and pv["adjusted"]["requested_notional"] == 500_000 and pv["adjusted"]["notional"] == 300_000
+    assert "입력 50만원" in pv["adjusted"]["text"]
+
+
+async def test_daily_total_exceeded_is_adjusted_to_remaining(env):
     await switch()
     async with async_session_factory() as s:  # 오늘 이미 80만원 매수 체결
         s.add(DirectTradeLog(ts=at(WED, 9, 40), code=B, event_type="buy_filled", qty=40, price=20_000, reason="x"))
         await s.commit()
-    r = await post_buy(qty=30)  # 30만원 > 남은 20만원
-    await assert_rejected(env, r, 400, "하루 매수 한도")
-    assert "200,000원" in r.json()["detail"]
-    r2 = await post_buy(qty=20)  # 정확히 남은 20만원은 허용
-    assert r2.status_code == 200 and r2.json()["outcome"] == "full"
+    r = await post_buy(qty=30, acknowledge=False)  # 30만원 > 남은 20만원 -> 20주
+    pv = r.json()["preview"]
+    assert pv["qty"] == 20 and pv["adjusted"]["limited_by"] == "daily"
+    r2 = await post_buy(qty=30)
+    assert r2.status_code == 200 and env.world.placed("buy")[0][2] == 20
+
+
+async def test_reject_when_daily_limit_exhausted_zero_shares(env):
+    await switch()
+    async with async_session_factory() as s:
+        s.add(DirectTradeLog(ts=at(WED, 9, 40), code=B, event_type="buy_filled", qty=50, price=20_000, reason="x"))
+        await s.commit()
+    r = await post_buy(qty=1)
+    await assert_rejected(env, r, 400, "오늘 남은 한도 0원")
+
+
+async def test_cash_limit_adjusts_and_reports_cash(env):
+    await switch()
+    env.world.cash = 1_200_000  # 쓸 수 있는 돈 20만원
+    r = await post_buy(qty=25, acknowledge=False)
+    pv = r.json()["preview"]
+    assert pv["qty"] == 20 and pv["adjusted"]["limited_by"] == "cash"
+
+
+# ---- 최대 매수: 세 한도(쓸 수 있는 돈·1건·오늘 남은 한도) 중 가장 작은 값
+
+
+async def test_max_buy_bound_by_per_order(env):
+    await switch()
+    r = await post_buy(qty=None, max=True)
+    assert r.status_code == 200 and env.world.placed("buy")[0][2] == 30  # 30만원 / 1만원
+
+
+async def test_max_buy_bound_by_daily_remaining(env):
+    await switch()
+    async with async_session_factory() as s:
+        s.add(DirectTradeLog(ts=at(WED, 9, 40), code=B, event_type="buy_filled", qty=40, price=20_000, reason="x"))
+        await s.commit()
+    pv = (await post_buy(qty=None, max=True, acknowledge=False)).json()["preview"]
+    assert pv["qty"] == 20 and pv["max_buy"]["limited_by"] == "daily"
+
+
+async def test_max_buy_bound_by_cash(env):
+    await switch()
+    env.world.cash = 1_150_000  # 쓸 수 있는 돈 15만원
+    pv = (await post_buy(qty=None, max=True, acknowledge=False)).json()["preview"]
+    assert pv["qty"] == 15 and pv["max_buy"]["limited_by"] == "cash"
+
+
+async def test_max_buy_exclusive_with_qty_and_amount(env):
+    await switch()
+    await assert_rejected(env, await post_buy(max=True, qty=5), 400, "하나만")
+    await assert_rejected(env, await post_buy(qty=None, amount=50_000, max=True), 400, "하나만")
+
+
+async def test_max_buy_zero_shares_rejected_with_reason(env):
+    await switch()
+    env.world.cash = 1_005_000  # 쓸 수 있는 돈 5천원 < 1주
+    r = await post_buy(qty=None, max=True)
+    await assert_rejected(env, r, 400, "쓸 수 있는 돈이 5,000원")
+
+
+# ---- 사용자 설정 한도·하드캡
+
+
+async def put_limits(per, daily):
+    async with http() as c:
+        return await c.put("/api/direct-trade/limits", json={"max_order_krw": per, "daily_buy_krw": daily})
+
+
+async def test_limits_setting_is_applied_and_logged(env):
+    await switch()
+    r = await put_limits(500_000, 800_000)
+    assert r.status_code == 200 and r.json()["per_order"] == 500_000
+    pv = (await post_buy(qty=60, acknowledge=False)).json()["preview"]
+    assert pv["qty"] == 50 and pv["adjusted"]["limited_by"] == "per_order"
+    async with http() as c:
+        j = (await c.get("/api/direct-trade/state")).json()
+    assert j["limits"]["per_order"] == 500_000 and j["limits"]["daily"] == 800_000
+    assert j["limits"]["remaining_today"] == 800_000 and j["limits"]["hard_cap"] == 1_000_000
+    assert j["limits"]["max_buy_krw"] == 500_000
+    assert (await logs("limits"))[0].reason.startswith("직접 매매 한도 변경")
+    assert j["enabled"] is True  # 스위치는 그대로
+
+
+@pytest.mark.parametrize(
+    "per,daily",
+    [(1_000_001, 1_000_001), (300_000, 1_000_001), (400_000, 300_000), (-1, 500_000), (5_000, 500_000), (0, 0)],
+)
+async def test_limits_validation_rejects(env, per, daily):
+    await switch()
+    r = await put_limits(per, daily)
+    assert r.status_code == 400
+    async with http() as c:
+        assert (await c.get("/api/direct-trade/state")).json()["limits"]["per_order"] == 300_000
+
+
+async def test_limits_non_integer_rejected(env):
+    async with http() as c:
+        r = await c.put("/api/direct-trade/limits", json={"max_order_krw": "abc", "daily_buy_krw": 500_000})
+    assert r.status_code == 422
+
+
+async def test_limits_null_falls_back_to_defaults(env):
+    async with async_session_factory() as s:
+        s.add(DirectTradeState(id=1, enabled=True))  # 컬럼 NULL
+        await s.commit()
+    async with async_session_factory() as s:
+        assert await direct_trader.get_limits(s) == (300_000, 1_000_000)
+
+
+async def test_hard_cap_double_defence_even_if_db_exceeds(env):
+    """DB에 직접 100만 초과를 써 넣어도(검증 우회) 판정은 하드캡 이하."""
+    await switch()
+    async with async_session_factory() as s:
+        row = await s.get(DirectTradeState, 1)
+        row.max_order_krw, row.daily_buy_krw = 5_000_000, 5_000_000
+        await s.commit()
+    env.world.cash = 9_000_000
+    pv = (await post_buy(code=B, qty=1000, acknowledge=False)).json()["preview"]
+    assert pv["notional"] <= 1_000_000 and pv["adjusted"]["limited_by"] == "hard_cap"
+    r = await post_buy(qty=None, max=True)
+    assert r.status_code == 200
+    assert env.world.placed("buy")[0][2] * env.world.asks[A] <= 1_000_000
 
 
 async def test_daily_total_ignores_yesterday(env):
@@ -472,14 +604,14 @@ async def test_reject_cash_minus_auto_reserve_is_zero(env):
     await switch()
     env.world.cash = 985_983  # 자동매매 몫 100만원보다 적다 -> 쓸 수 있는 돈 0원
     r = await post_buy()
-    await assert_rejected(env, r, 400, "자동매매 1회 매수 금액 100만원을 비워 두어 직접 매매에 쓸 수 있는 돈이 0원입니다")
+    await assert_rejected(env, r, 400, "자동매매 1회 매수 금액 100만원을 비워 두어 직접 매매에 쓸 수 있는 돈이 0원")
 
 
-async def test_reject_cash_minus_reserve_insufficient_partial(env):
+async def test_reject_cash_below_one_share(env):
     await switch()
-    env.world.cash = 1_200_000
-    r = await post_buy(qty=25)  # 250,000 > 쓸 수 있는 200,000
-    await assert_rejected(env, r, 400, "쓸 수 있는 돈 200,000원")
+    env.world.cash = 1_005_000  # 쓸 수 있는 돈 5,000원 < 1주(10,000원)
+    r = await post_buy(qty=25)
+    await assert_rejected(env, r, 400, "쓸 수 있는 돈이 5,000원")
 
 
 async def test_reserve_follows_auto_trade_order_amount_setting(env):
@@ -490,8 +622,9 @@ async def test_reserve_follows_auto_trade_order_amount_setting(env):
     env.world.cash = 500_000  # 쓸 수 있는 돈 20만원
     r = await post_buy(qty=20)
     assert r.status_code == 200 and r.json()["outcome"] == "full"
-    r2 = await post_buy(code=B, qty=11, acknowledge=False)  # 22만원
-    assert r2.status_code == 400 and "쓸 수 있는 돈 200,000원" in r2.json()["detail"]
+    r2 = await post_buy(code=B, qty=11, acknowledge=False)  # 22만원 -> 쓸 수 있는 돈 20만원에 맞춰 10주
+    pv = r2.json()["preview"]
+    assert pv["qty"] == 10 and pv["adjusted"]["limited_by"] == "cash"
 
 
 async def test_reject_duplicate_open_position(env):
@@ -793,7 +926,10 @@ async def test_state_endpoint_shape_and_pnl(env):
     async with http() as c:
         j = (await c.get("/api/direct-trade/state")).json()
     assert j["enabled"] is True and j["window_open"] is True
-    assert j["limits"] == {"per_order": 300_000, "daily": 1_000_000, "used_today": 0, "remaining_today": 1_000_000}
+    assert j["limits"] == {
+        "per_order": 300_000, "daily": 1_000_000, "used_today": 0, "remaining_today": 1_000_000,
+        "hard_cap": 1_000_000, "min_order": 10_000, "max_buy_krw": 300_000,
+    }
     assert j["cash"] == {"orderable": 2_000_000, "auto_reserve": 1_000_000, "usable": 1_000_000, "error": None}
     (pos,) = j["positions"]
     assert pos["current_price"] == 10_100.0 and pos["pnl_pct"] == 1.0 and pos["pnl_krw"] == 1_000

@@ -149,3 +149,28 @@ async def test_run_auto_trade_idle_result_carries_signal_flags(monkeypatch):
     assert result["spike_recent"] is False
     assert result["current_price"] == 16000
     assert result["status"] == "idle"
+
+
+# ---------------- engine_rule_rows (규칙 문구는 상수에서 만든다) ----------------
+
+
+def test_engine_rule_rows_follow_constants(monkeypatch):
+    base = router.engine_rule_rows()
+    assert "손절 −1.5%" in base["summary"] and "09:10~15:10" in base["summary"]
+    assert {r["key"] for r in base["rows"]} == {"entry", "entry_time", "stop", "trail", "overnight", "risk", "flow"}
+    # 상수를 바꾸면 문구가 따라 바뀐다(하드코딩 문구 금지).
+    monkeypatch.setattr(rules, "STOP_LOSS_PCT", -2.5)
+    monkeypatch.setattr(rules, "STOP_LOSS_PCT_RISK_ALERT", -1.0)
+    monkeypatch.setattr(rules, "TRAIL_GIVEBACK_PCT", 0.7)
+    monkeypatch.setattr(rules, "ENTRY_BLOCK_OPEN_END", dt.time(9, 20))
+    monkeypatch.setattr(rules, "EOD_FORCED_EXIT_START", dt.time(15, 5))
+    changed = router.engine_rule_rows()
+    by = {r["key"]: r["value"] for r in changed["rows"]}
+    assert "−2.5%" in by["stop"] and "−1%" in by["risk"] and "−0.7%" in by["trail"]
+    assert "09:20~15:10" in by["entry_time"] and "15:05" in by["overnight"]
+    assert "손절 −2.5%" in changed["summary"]
+
+
+def test_engine_rule_constants_expose_rows():
+    c = router._engine_rule_constants()
+    assert c["rule_rows"] and c["rule_summary"] and c["stop_loss_pct"] == 1.5

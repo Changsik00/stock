@@ -26,8 +26,7 @@ import {
   modeOf,
   summarizeToday,
 } from '../tradeView'
-import { Collapsible, ManualPosition, RuleTable, engineRuleRows, fixedRows } from './ManualTradePanel'
-import ManualBuyBox from './ManualTradePanel'
+import { Collapsible, ManualPosition } from './ManualTradePanel'
 
 // 분 단위 갱신용 현재 시각(보유 시간·강제청산까지 남은 시간). 값이 바뀌는 것을 알리는 용도만.
 function useNow(intervalMs = 30000) {
@@ -55,57 +54,89 @@ function qtyLabel(state) {
   return est != null ? `최대 ${est}주(예상) · ${limitText}` : `최대 수량 · ${limitText}`
 }
 
-// ① 상태 바 — 모드 배지 + 대상·수량 + 엔진 ON/OFF 스위치 + 실주문 배지. 방향색은 쓰지 않는다.
-export function StatusBar({ state, onToggle, busy }) {
+// ① 헤더 오른쪽 — 실주문 배지 + 엔진 ON/OFF 스위치. 방향색은 쓰지 않는다.
+export function EngineSwitch({ state, onToggle, busy }) {
+  const enabled = !!state?.enabled
+  return (
+    <>
+      <span className="badge badge-warn">실주문</span>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={enabled}
+        aria-label="자동매매 엔진"
+        className={`at-switch ${enabled ? 'is-on' : ''}`}
+        disabled={busy || !state}
+        onClick={() => onToggle(!enabled)}
+      >
+        <span className="at-switch-track" aria-hidden="true">
+          <span className="at-switch-thumb" />
+        </span>
+        <span className="at-switch-text">{enabled ? '엔진 켜짐' : '엔진 꺼짐'}</span>
+      </button>
+    </>
+  )
+}
+
+// ① 핵심 한 줄 — 엔진 상태 + 대상 + (보유 시) 평가손익·지금 매도. 상태는 큰 글자, 방향색은 손익에만.
+export function AutoHero({ state, onSell, sellBusy }) {
+  if (!state) return <div className="mt-skel at-sb-skel" aria-hidden="true" />
   const mode = modeOf(state)
   const badge = mode ? MODE_BADGE[mode] : null
-  const target = state?.target
-  const enabled = !!state?.enabled
+  const target = state.target
+  const enabled = !!state.enabled
   const holding = holdingOf(state)
   const warnStopped = holding && !enabled
-  let note = null
-  if (state) {
-    if (warnStopped) note = '엔진이 꺼져 있어 보유 포지션의 손절·청산 감시가 멈춰 있습니다.'
-    else if (!enabled) note = '엔진이 꺼져 있어 신호 평가와 자동 주문을 하지 않습니다.'
-    else if (holding) note = '청산 조건은 엔진이 자동으로 실행합니다(실전 계좌, 확인 없이 주문).'
-    else note = '진입 조건이 충족되면 확인 없이 실제 주문이 나갑니다(실전 계좌).'
+  const pct = state.unrealized_pnl_pct
+  let note
+  if (warnStopped) note = '엔진이 꺼져 있어 보유 포지션의 손절·청산 감시가 멈춰 있습니다.'
+  else if (!enabled) note = '엔진이 꺼져 있어 신호 평가와 자동 주문을 하지 않습니다.'
+  else if (holding) note = '청산 조건은 엔진이 자동으로 실행합니다(실전 계좌, 확인 없이 주문).'
+  else note = '진입 조건이 충족되면 확인 없이 실제 주문이 나갑니다(실전 계좌).'
+
+  const handleSell = () => {
+    if (!window.confirm('실제 계좌로 보유 포지션을 매도합니다. 계속할까요?')) return
+    onSell()
   }
+
   return (
-    <div className="at-status-bar">
-      <div className="at-sb-row">
-        <div className="at-sb-main">
-          {badge ? <span className={`badge at-mode ${badge.cls}`}>{badge.label}</span> : <span className="mt-skel at-sb-skel" aria-hidden="true" />}
-          {warnStopped && <span className="badge at-mode badge-warn">엔진 정지</span>}
-          <div className="at-sb-target">
+    <>
+      <div className="at-hero-row">
+        <div className="at-hero-main">
+          <div className="at-hero-label">
+            {holding && badge && <span className={`badge ${mode === 'manual_holding' ? 'at-src at-src-manual' : mode === 'auto_holding' ? 'at-src at-src-auto' : badge.cls}`}>{badge.label}</span>}
+            {warnStopped && <span className="badge badge-warn">엔진 정지</span>}
             <span className="at-sb-name">{target ? target.name : '-'}</span>
             <span className="at-sub-inline">{target ? `${target.code} · ${qtyLabel(state)}` : ''}</span>
           </div>
+          {holding ? (
+            state.unrealized_pnl == null ? (
+              <div className="at-hero">-</div>
+            ) : (
+              <div className={`at-hero ${dirClass(pct)}`}>
+                {arrowOf(pct) && <span aria-hidden="true">{arrowOf(pct)} </span>}
+                {fmtWon(state.unrealized_pnl)}
+                <span className="at-hero-pct"> ({fmtPct(pct)})</span>
+              </div>
+            )
+          ) : (
+            <div className="at-hero">{badge ? badge.label : '-'}</div>
+          )}
+          {holding && <div className="at-k">평가손익{state.status === 'trailing' ? ' · 트레일링 중' : ''}</div>}
         </div>
-        <div className="at-sb-side">
-          <span className="badge at-mode badge-warn">실주문</span>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={enabled}
-            aria-label="자동매매 엔진"
-            className={`at-switch ${enabled ? 'is-on' : ''}`}
-            disabled={busy || !state}
-            onClick={() => onToggle(!enabled)}
-          >
-            <span className="at-switch-track" aria-hidden="true">
-              <span className="at-switch-thumb" />
-            </span>
-            <span className="at-switch-text">{enabled ? '엔진 켜짐' : '엔진 꺼짐'}</span>
+        {holding && (
+          <button type="button" className="btn btn-secondary" disabled={sellBusy} onClick={handleSell}>
+            {sellBusy ? '매도 처리 중…' : '지금 매도'}
           </button>
-        </div>
+        )}
       </div>
-      {note && <p className={`at-sb-note ${!enabled && holding ? 'at-warn-text' : ''}`}>{note}</p>}
+      <p className={`at-sub ${!enabled && holding ? 'at-warn-text' : ''}`}>{note}</p>
       {target && target.db_code && target.db_code !== target.code && (
-        <p className="at-sb-note at-warn-text">
+        <p className="at-sub at-warn-text">
           주의: DB 상태 행의 종목코드({target.db_code})가 엔진 대상({target.code})과 다릅니다.
         </p>
       )}
-    </div>
+    </>
   )
 }
 
@@ -171,42 +202,19 @@ function MiniChart({ code, state, ticks }) {
   )
 }
 
-// ② 보유 중 — 포지션 카드.
-export function PositionCard({ state, onSell, sellBusy, onUpdateRules }) {
+// ① 보유 중 — 포지션 그룹(항상 보임, 접지 않는다). 평가손익·지금 매도는 ① 핵심 한 줄에 있다.
+export function PositionCard({ state, onUpdateRules }) {
   const now = useNow()
   const manual = state.entry_source === 'manual' && state.manual_exit_rules
   const ticks = ladderTicks(state)
   const dist = distances(state, ticks)
-  const pct = state.unrealized_pnl_pct
   const held = state.entry_at ? heldMinutes(state.entry_at, now) : null
   const toExit = minutesToForcedExit(state.engine_rules, now)
   const reasonLine = entryReasonLine(state.entry_reason, state)
 
-  const handleSell = () => {
-    if (!window.confirm('실제 계좌로 보유 포지션을 매도합니다. 계속할까요?')) return
-    onSell()
-  }
-
   return (
-    <div className="at-card at-position">
-      <div className="at-pos-head">
-        <div>
-          <div className="at-k">평가손익{state.status === 'trailing' ? ' · 트레일링 중' : ''}</div>
-          {state.unrealized_pnl == null ? (
-            <div className="at-hero">-</div>
-          ) : (
-            <div className={`at-hero ${dirClass(pct)}`}>
-              {arrowOf(pct) && <span aria-hidden="true">{arrowOf(pct)} </span>}
-              {fmtWon(state.unrealized_pnl)}
-              <span className="at-hero-pct"> ({fmtPct(pct)})</span>
-            </div>
-          )}
-        </div>
-        <button type="button" className="btn at-btn-sell" disabled={sellBusy} onClick={handleSell}>
-          {sellBusy ? '매도 처리 중…' : '지금 매도'}
-        </button>
-      </div>
-
+    <div className="at-block at-position">
+      <div className="at-k">포지션</div>
       {(dist.down || dist.up) && (
         <div className="at-dist">
           {dist.down && <span>{dist.down.label}까지 {fmtPct(dist.down.pct, 1)}</span>}
@@ -246,27 +254,19 @@ export function PositionCard({ state, onSell, sellBusy, onUpdateRules }) {
         <span className="at-reason-text">{reasonLine || '기록 없음'}</span>
       </div>
 
-      <Collapsible title="청산 조건" summary={manual ? '내 조건 + 공통 안전 청산' : '엔진 규칙 + 공통 안전 청산'} storageKey="at-exit-open">
-        {manual ? (
+      {manual && (
+        <Collapsible title="청산 조건" summary="내 조건 + 공통 안전 청산" storageKey="at-exit-open">
           <ManualPosition state={state} onUpdateRules={onUpdateRules} />
-        ) : (
-          <>
-            <div className="at-rules-title">기본 청산 (엔진 규칙)</div>
-            <RuleTable rows={engineRuleRows(state)} />
-            <div className="at-rules-title at-k-gap">공통 안전 청산 (장마감 강제청산 · 외인 수급 반전)</div>
-            <RuleTable rows={fixedRows(state)} />
-            <div className="at-sub">자동 진입 포지션의 규칙은 화면에서 바꿀 수 없습니다. 실제 주문 · 수수료·세금 미반영.</div>
-          </>
-        )}
-      </Collapsible>
+        </Collapsible>
+      )}
     </div>
   )
 }
 
 const FLAG = (v) => (v === true ? { text: '충족', cls: 'badge-info' } : v === false ? { text: '미충족', cls: 'badge-neutral' } : { text: '-', cls: 'badge-neutral' })
 
-// ② 대기 중 왼쪽 — 자동 진입 엔진이 지금 왜 안 사는지(last_eval 기반, 조회 전용).
-function EngineWatch({ state }) {
+// ① 대기 중 — 자동 진입 엔진이 지금 왜 안 사는지(last_eval 기반, 조회 전용).
+export function EngineWatch({ state }) {
   const now = useNow(15000)
   const ev = state.last_eval
   const nowMin = kstMinutesOfDay(now)
@@ -313,46 +313,57 @@ function EngineWatch({ state }) {
     )
   }
   return (
-    <div className="at-eng">
-      <div className="at-rules-title">자동 진입 엔진</div>
+    <div className="at-block at-eng">
+      <div className="at-k">지금 감지 중</div>
       {body}
       <p className="at-sub">두 조건이 모두 충족되고 차단 요인이 없을 때 진입합니다. 참고용 현황이며 매수 권유가 아닙니다.</p>
     </div>
   )
 }
 
-// ② 대기 중 — 진입 대기 카드(왼쪽 엔진 감시 / 오른쪽 수동 매수). 보유 중엔 렌더하지 않는다.
-export function WaitingCard({ state, onBuy, buyBusy, buyNotice }) {
+// 규칙 접이식 — 진입·청산·손절·시간·오버나잇·리스크·수급 반전. 문구는 백엔드(auto_trade_rules 상수)가 만든다.
+// 수동 진입 보유 중에는 엔진 규칙(손절 등)이 적용되지 않으므로 숨기고 포지션의 '청산 조건'만 보인다.
+export function EngineRules({ state }) {
+  const R = state?.engine_rules
+  if (!R?.rule_rows?.length) return null
+  if (holdingOf(state) && state.entry_source === 'manual') return null
   return (
-    <div className="at-card at-waiting">
-      <EngineWatch state={state} />
-      <div className="at-wait-manual">
-        <div className="at-rules-title">수동 매수</div>
-        <ManualBuyBox state={state} onBuy={onBuy} buyBusy={buyBusy} buyNotice={buyNotice} />
-      </div>
-    </div>
+    <Collapsible title="규칙" summary={R.rule_summary} storageKey="at-rules-open">
+      <ul className="at-rule-list">
+        {R.rule_rows.map((r) => (
+          <li key={r.key} className="at-rule">
+            <span className="at-rule-label">{r.label}</span>
+            <span className="at-rule-text">{r.value}</span>
+          </li>
+        ))}
+      </ul>
+      <div className="at-sub">사용자가 확정한 규칙을 그대로 보여줍니다. 매매 판단 문구가 아닙니다.</div>
+    </Collapsible>
   )
 }
 
-// ③ 오늘 — 한 줄 요약 + 펼치면 오늘 일지.
-export function TodayLine({ rows, loading, error, qty }) {
-  if (loading) return <div className="at-card"><div className="mt-skel at-today-skel" aria-hidden="true" /></div>
-  if (error) return <div className="at-card"><div className="at-sub at-warn-text">오늘 기록을 불러오지 못했습니다: {error}</div></div>
+// ① 오늘 — 거래 수·실현손익·차단 수를 항상 보이는 한 줄로, 오늘 일지는 접이식으로.
+export function TodayGroup({ rows, loading, error, qty }) {
+  if (loading) return <div className="at-block"><div className="mt-skel at-today-skel" aria-hidden="true" /></div>
+  if (error) return <div className="at-block"><div className="at-sub at-warn-text">오늘 기록을 불러오지 못했습니다: {error}</div></div>
   const sum = summarizeToday(rows, qty)
   let pnlText
   if (sum.pnl != null) pnlText = fmtWon(sum.pnl)
   else if (sum.openEntry) pnlText = '미청산'
   else pnlText = '-'
-  const summary = (
-    <span className="at-today-sum">
-      오늘 거래 {sum.trades}건 · 실현손익{' '}
-      <span className={dirClass(sum.pnl)}>{sum.pnl != null && arrowOf(sum.pnl) ? `${arrowOf(sum.pnl)} ` : ''}{pnlText}</span>
-      {' '}· 차단 {sum.blocked}건{sum.errors > 0 ? ` · 오류 ${sum.errors}건` : ''}
-    </span>
-  )
+  const last = rows.length ? rows.reduce((a, b) => (new Date(b.ts) > new Date(a.ts) ? b : a)) : null
+  const logSummary = last ? `${rows.length}건 · 마지막 ${kstHm(last.ts)} ${EVENT_LABEL[last.event_type] || last.event_type}` : '기록 없음'
   return (
-    <div className="at-today">
-      <Collapsible title="오늘" summary={summary} storageKey="at-today-open">
+    <>
+      <div className="at-block">
+        <div className="at-k">오늘</div>
+        <div className="at-today-sum">
+          거래 {sum.trades}건 · 실현손익{' '}
+          <span className={dirClass(sum.pnl)}>{sum.pnl != null && arrowOf(sum.pnl) ? `${arrowOf(sum.pnl)} ` : ''}{pnlText}</span>
+          {' '}· 차단 {sum.blocked}건{sum.errors > 0 ? ` · 오류 ${sum.errors}건` : ''}
+        </div>
+      </div>
+      <Collapsible title="오늘 일지" summary={logSummary} storageKey="at-today-open">
         {rows.length === 0 ? (
           <div className="at-sub">오늘 기록이 없습니다.</div>
         ) : (
@@ -364,12 +375,7 @@ export function TodayLine({ rows, loading, error, qty }) {
                 <span className="at-today-price">{r.price != null ? fmtPrice(r.price) : ''}</span>
                 <span className="at-today-human">
                   {humanLogReason(r)}
-                  {r.reason && (
-                    <details className="at-raw">
-                      <summary>원문</summary>
-                      <span>{r.reason}</span>
-                    </details>
-                  )}
+                  {r.reason && <span className="at-today-raw">원문: {r.reason}</span>}
                 </span>
               </li>
             ))}
@@ -378,6 +384,6 @@ export function TodayLine({ rows, loading, error, qty }) {
         {sum.unpaired > 0 && <div className="at-sub">전일 진입분 청산 {sum.unpaired}건은 실현손익에서 제외했습니다.</div>}
         <div className="at-sub">실현손익은 오늘 로그의 진입가·청산가 차이(수수료·세금 미반영)입니다.</div>
       </Collapsible>
-    </div>
+    </>
   )
 }

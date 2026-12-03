@@ -71,8 +71,10 @@ from ..routers.stocks import _warm_stock_intraday
 logger = logging.getLogger(__name__)
 
 SWITCH_ID = 1
-DIRECT_MAX_ORDER_KRW = 300_000  # 1건 상한
-DIRECT_DAILY_BUY_KRW = 1_000_000  # 하루 매수 합계 상한
+DIRECT_MAX_ORDER_KRW = 300_000  # 1건 상한 기본값(사용자 설정이 없을 때)
+DIRECT_DAILY_BUY_KRW = 1_000_000  # 하루 매수 합계 상한 기본값
+DIRECT_HARD_CAP_KRW = 1_000_000  # 설정과 무관한 절대 상한(1건·하루 모두) — 어떤 경우에도 넘지 않는다
+DIRECT_MIN_ORDER_KRW = 10_000  # 1건 한도 설정 하한
 ORDER_OPEN = dt.time(9, 0, 30)
 ORDER_CLOSE = dt.time(15, 19, 30)  # 미포함
 PRICE_BAND_PCT = 10.0  # 지정가는 현재가 ±10% 이내
@@ -140,6 +142,7 @@ class BuyRequest:
     code: str
     qty: int | None = None
     amount: int | None = None
+    max: bool = False  # 최대 매수(qty·amount와 배타) — 한도·쓸 수 있는 돈 중 가장 작은 값
     price_mode: str = "best"  # best | limit
     limit_price: int | None = None
     rules: list[dict] | None = None
@@ -262,6 +265,49 @@ async def auto_reserve_krw(session: AsyncSession) -> int:
     return int(math.ceil(int(fixed) * price))
 
 
+async def get_limits(session: AsyncSession) -> tuple[int, int]:
+    """(1건 한도, 하루 한도) — DB 설정값, 없거나 NULL이면 기본값. 항상 하드캡 이하로 깎아서 돌려준다(이중 방어)."""
+    row = await session.get(DirectTradeState, SWITCH_ID)
+    per = row.max_order_krw if row and row.max_order_krw else DIRECT_MAX_ORDER_KRW
+    daily = row.daily_buy_krw if row and row.daily_buy_krw else DIRECT_DAILY_BUY_KRW
+    per = min(per, DIRECT_HARD_CAP_KRW)
+    daily = min(daily, DIRECT_HARD_CAP_KRW)
+    return per, daily
+
+
+async def set_limits(
+    session: AsyncSession, max_order_krw, daily_buy_krw, now: dt.datetime | None = None
+) -> dict:
+    """한도 설정 저장(스위치·포지션은 건드리지 않는다). 검증 실패는 ``DirectTradeError(400)``."""
+    now = now or _now()
+    for v, label in ((max_order_krw, "1건 한도"), (daily_buy_krw, "하루 한도")):
+        if isinstance(v, bool) or not isinstance(v, int):
+            raise DirectTradeError(400, f"{label}은(는) 정수(원)여야 합니다.")
+    if not (DIRECT_MIN_ORDER_KRW <= max_order_krw <= DIRECT_HARD_CAP_KRW):
+        raise DirectTradeError(
+            400, f"1건 한도는 {DIRECT_MIN_ORDER_KRW:,}원 이상 {DIRECT_HARD_CAP_KRW:,}원 이하여야 합니다."
+        )
+    if not (max_order_krw <= daily_buy_krw <= DIRECT_HARD_CAP_KRW):
+        raise DirectTradeError(
+            400, f"하루 한도는 1건 한도 이상, {DIRECT_HARD_CAP_KRW:,}원 이하여야 합니다."
+        )
+    before = await get_limits(session)
+    row = await session.get(DirectTradeState, SWITCH_ID)
+    if row is None:
+        row = DirectTradeState(id=SWITCH_ID, enabled=False, max_order_krw=max_order_krw, daily_buy_krw=daily_buy_krw)
+        session.add(row)
+    else:
+        row.max_order_krw, row.daily_buy_krw, row.updated_at = max_order_krw, daily_buy_krw, now
+    session.add(
+        DirectTradeLog(
+            ts=now, code="-", event_type="limits",
+            reason=f"직접 매매 한도 변경: 1건 {before[0]:,}원 -> {max_order_krw:,}원, 하루 {before[1]:,}원 -> {daily_buy_krw:,}원",
+        )
+    )
+    await session.commit()
+    return {"per_order": max_order_krw, "daily": daily_buy_krw, "hard_cap": DIRECT_HARD_CAP_KRW}
+
+
 async def used_today(session: AsyncSession, now: dt.datetime) -> int:
     """오늘 직접 매수 체결 합계(원) — 체결 로그(buy_filled) + 아직 확정 안 된 opening 주문 금액."""
     start = _day_start(now)
@@ -375,6 +421,7 @@ async def build_state(session: AsyncSession, now: dt.datetime | None = None) -> 
     enabled = await get_enabled(session)
     reserve = await auto_reserve_krw(session)
     used = await used_today(session, now)
+    per_order, daily = await get_limits(session)
     cash: dict = {"orderable": None, "auto_reserve": reserve, "usable": None, "error": None}
     try:
         async with KiwoomClient() as client:
@@ -398,15 +445,22 @@ async def build_state(session: AsyncSession, now: dt.datetime | None = None) -> 
     logs = (
         await session.execute(select(DirectTradeLog).order_by(DirectTradeLog.id.desc()).limit(30))
     ).scalars().all()
+    remaining_today = max(0, daily - used)
+    max_buy = (
+        min(cash["usable"], per_order, remaining_today, DIRECT_HARD_CAP_KRW) if cash["usable"] is not None else None
+    )
     return {
         "enabled": enabled,
         "window_open": window_open(now),
         "window_text": WINDOW_TEXT,
         "limits": {
-            "per_order": DIRECT_MAX_ORDER_KRW,
-            "daily": DIRECT_DAILY_BUY_KRW,
+            "per_order": per_order,
+            "daily": daily,
             "used_today": used,
-            "remaining_today": max(0, DIRECT_DAILY_BUY_KRW - used),
+            "remaining_today": remaining_today,
+            "hard_cap": DIRECT_HARD_CAP_KRW,
+            "min_order": DIRECT_MIN_ORDER_KRW,
+            "max_buy_krw": max_buy,
         },
         "cash": cash,
         "positions": [_position_view(p) for p in live],
@@ -499,8 +553,8 @@ async def _plan_buy(session: AsyncSession, client, req: BuyRequest, now: dt.date
         raise DirectTradeError(400, "모니터 관심 종목에 있는 종목만 살 수 있습니다. 모니터 탭에서 먼저 추가하세요.")
     if not window_open(now):
         raise DirectTradeError(409, f"지금은 주문 시간이 아닙니다. {WINDOW_TEXT}")
-    if (req.qty is None) == (req.amount is None):
-        raise DirectTradeError(400, "수량 또는 금액 중 하나만 입력하세요.")
+    if int(req.qty is not None) + int(req.amount is not None) + int(bool(req.max)) != 1:
+        raise DirectTradeError(400, "수량·금액·최대 중 하나만 선택하세요.")
     if req.qty is not None:
         _positive_int(req.qty, "수량")
     if req.amount is not None:
@@ -567,36 +621,62 @@ async def _plan_buy(session: AsyncSession, client, req: BuyRequest, now: dt.date
                 f"{int(FILL_WAIT_SEC)}초 안에 체결되지 않으면 주문이 취소되고 포지션이 생기지 않습니다."
             )
 
-    qty = req.qty if req.qty is not None else math.floor(req.amount / price)
-    if qty < 1:
-        raise DirectTradeError(400, f"입력한 금액으로는 1주도 살 수 없습니다(1주 {price:,}원).")
-    notional = qty * price
-    if notional > DIRECT_MAX_ORDER_KRW:
-        raise DirectTradeError(
-            400, f"1건 한도 {manwon(DIRECT_MAX_ORDER_KRW)}를 넘습니다(주문 금액 {notional:,}원, {qty}주 × {price:,}원)."
-        )
-    if notional > MAX_ORDER_NOTIONAL_KRW:  # 키움 하드 캡 — place_buy_order도 다시 막는다(이중 방어)
-        raise DirectTradeError(400, f"주문 금액 {notional:,}원이 키움 주문 한도를 넘습니다.")
+    # Phase 5.151 — 한도를 넘는 입력은 거부하지 않고 허용 최대 수량으로 맞춘다. 0주가 되면 그때만 거부.
+    per_order, daily = await get_limits(session)
     used = await used_today(session, now)
-    remaining = max(0, DIRECT_DAILY_BUY_KRW - used)
-    if notional > remaining:
-        raise DirectTradeError(
-            400,
-            f"하루 매수 한도 {manwon(DIRECT_DAILY_BUY_KRW)}를 넘습니다(오늘 {used:,}원 사용, 남은 한도 {remaining:,}원, "
-            f"이번 주문 {notional:,}원).",
-        )
-    if notional > usable:
-        if usable == 0:
-            msg = (
-                f"자동매매 1회 매수 금액 {manwon(reserve)}을 비워 두어 직접 매매에 쓸 수 있는 돈이 0원입니다"
-                f"(계좌 주문가능금액 {orderable:,}원)."
-            )
-        else:
-            msg = (
-                f"쓸 수 있는 돈 {usable:,}원(주문가능금액 {orderable:,}원 − 자동매매 몫 {reserve:,}원)보다 "
-                f"주문 금액 {notional:,}원이 큽니다."
-            )
-        raise DirectTradeError(400, msg)
+    remaining = max(0, daily - used)
+    caps = [  # (이름, 금액 상한) — 하드캡·키움 캡은 설정과 별개로 항상 포함
+        ("hard_cap", min(DIRECT_HARD_CAP_KRW, MAX_ORDER_NOTIONAL_KRW)),
+        ("per_order", per_order),
+        ("daily", remaining),
+        ("cash", usable),
+    ]
+    limit_name, limit_amt = min(caps, key=lambda c: c[1])  # 동률이면 앞(하드캡>1건>하루>돈) 우선
+    max_qty = math.floor(limit_amt / price)
+    if req.max:
+        requested_qty = requested_notional = None
+        qty = max_qty
+        limited_by = limit_name
+    else:
+        requested_qty = req.qty if req.qty is not None else math.floor(req.amount / price)
+        if requested_qty < 1:
+            raise DirectTradeError(400, f"입력한 금액으로는 1주도 살 수 없습니다(1주 {price:,}원).")
+        requested_notional = req.amount if req.amount is not None else requested_qty * price
+        qty = min(requested_qty, max_qty)
+        limited_by = limit_name if requested_qty > max_qty else None
+    if qty < 1:
+        why = {
+            "hard_cap": f"절대 상한 {manwon(limit_amt)}",
+            "per_order": f"1건 한도 {manwon(per_order)}",
+            "daily": f"오늘 남은 한도 {remaining:,}원(하루 {manwon(daily)}, 오늘 {used:,}원 사용)",
+            "cash": (
+                f"자동매매 1회 매수 금액 {manwon(reserve)}을 비워 두어 직접 매매에 쓸 수 있는 돈이 {usable:,}원"
+                f"(계좌 주문가능금액 {orderable:,}원)"
+            ),
+        }[limit_name]
+        raise DirectTradeError(400, f"{why}이라 1주(1주 {price:,}원)도 살 수 없습니다.")
+    notional = qty * price
+    # 하드캡·키움 캡 이중 방어(위 맞춤과 별개로 최종 금액을 다시 검사)
+    if notional > DIRECT_HARD_CAP_KRW or notional > MAX_ORDER_NOTIONAL_KRW:
+        raise DirectTradeError(400, f"주문 금액 {notional:,}원이 절대 상한을 넘습니다.")
+    adjusted = None
+    if limited_by and not req.max:
+        label = {
+            "per_order": f"1건 한도 {manwon(per_order)}",
+            "daily": f"오늘 남은 한도 {manwon(remaining)}",
+            "cash": f"쓸 수 있는 돈 {manwon(usable)}",
+            "hard_cap": f"절대 상한 {manwon(DIRECT_HARD_CAP_KRW)}",
+        }[limited_by]
+        req_text = f"{manwon(requested_notional)}" if req.amount is not None else f"{requested_qty}주"
+        adjusted = {
+            "requested_qty": requested_qty,
+            "requested_notional": requested_notional,
+            "qty": qty,
+            "notional": notional,
+            "limited_by": limited_by,
+            "text": f"입력 {req_text} → {label}에 맞춰 {qty}주({notional:,}원)로 줄였습니다.",
+        }
+    max_info = {"limited_by": limited_by, "qty": qty, "notional": notional} if req.max else None
 
     stats = None
     try:
@@ -624,6 +704,8 @@ async def _plan_buy(session: AsyncSession, client, req: BuyRequest, now: dt.date
         "used_today": used,
         "remaining_today": remaining,
         "remaining_after": remaining - notional,
+        "adjusted": adjusted,
+        "max_buy": max_info,
         "rules": analysis["rules"],
         "rules_text": exit_rules_mod.describe_rules(analysis["rules"]),
         "warnings": warnings,

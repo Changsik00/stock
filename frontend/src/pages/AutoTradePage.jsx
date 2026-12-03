@@ -3,8 +3,9 @@ import {
   addTradeCandidate,
   deleteTradeCandidate,
   fetchAutoTradeLog,
-  fetchAutoTradePerformance,
   fetchAutoTradeState,
+  fetchDirectState,
+  setDirectLimits,
   getTradeCandidates,
   manualBuyAutoTrade,
   manualSellAutoTrade,
@@ -16,7 +17,9 @@ import {
 } from '../api'
 import DirectTradePanel from '../components/DirectTradePanel'
 import { Collapsible } from '../components/ManualTradePanel'
-import { PositionCard, StatusBar, TodayLine, WaitingCard } from '../components/TradePanels'
+import TradeRecordsPanel from '../components/TradeRecordsPanel'
+import { SectionCard } from '../components/TradeSection'
+import { AutoHero, EngineRules, EngineSwitch, EngineWatch, PositionCard, TodayGroup } from '../components/TradePanels'
 import { applyDevMock } from '../devMock'
 import { holdingOf, kstDateStr } from '../tradeView'
 
@@ -151,7 +154,7 @@ function OrderAmountPanel({ state, onSaved }) {
           onChange={(e) => setDraft(e.target.value)}
           disabled={busy}
         />
-        <button type="submit" className="btn btn-primary btn-sm" disabled={busy || !valid}>
+        <button type="submit" className="btn btn-secondary btn-sm" disabled={busy || !valid}>
           저장
         </button>
       </form>
@@ -161,6 +164,94 @@ function OrderAmountPanel({ state, onSaved }) {
       {error && <div className="at-sub at-warn-text" role="alert">저장 실패: {error}</div>}
       {notice && <div className="at-sub at-notice" role="status">{notice}</div>}
     </div>
+  )
+}
+
+// ④ 수동매매 한도(Phase 5.151) — 직접 매매(②)의 1건·하루 한도. 자동매매 한도와 별개이며 어떤 경우에도 100만원을 넘지 않는다(서버도 검증).
+const LIMIT_PRESETS = [10, 30, 50, 100] // 만원
+
+function DirectLimitsCollapsible() {
+  const [lim, setLim] = useState(null)
+  const [per, setPer] = useState('')
+  const [daily, setDaily] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(null)
+  const [notice, setNotice] = useState(null)
+  const load = async () => {
+    try {
+      const s = await fetchDirectState()
+      setLim(s.limits)
+      setPer(String(s.limits.per_order / 10000))
+      setDaily(String(s.limits.daily / 10000))
+    } catch (e) {
+      setError(e.message)
+    }
+  }
+  useEffect(() => { load() }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  const cap = lim?.hard_cap ?? 1000000
+  const capMan = cap / 10000
+  const minMan = (lim?.min_order ?? 10000) / 10000
+  const perN = Number(per)
+  const dailyN = Number(daily)
+  const numOk = (v) => v !== '' && Number.isFinite(Number(v)) && Number.isInteger(Number(v) * 10000)
+  const valid = numOk(per) && numOk(daily) && perN >= minMan && perN <= capMan && dailyN >= perN && dailyN <= capMan
+  const changed = lim && (perN * 10000 !== lim.per_order || dailyN * 10000 !== lim.daily)
+  const save = async () => {
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      await setDirectLimits(Math.round(perN * 10000), Math.round(dailyN * 10000))
+      await load()
+      setNotice('저장했습니다. 다음 매수 미리보기부터 적용됩니다.')
+    } catch (e) {
+      setError(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const summary = lim ? `1건 ${manwon(lim.per_order)} · 하루 ${manwon(lim.daily)} (상한 ${manwon(cap)})` : error ? '불러오지 못했습니다' : '불러오는 중…'
+  const field = (label, val, setVal, aria) => (
+    <div className="at-block">
+      <div className="at-k">{label}</div>
+      <div className="at-amount-presets" role="group" aria-label={`${label} 프리셋`}>
+        {LIMIT_PRESETS.map((m) => (
+          <button key={m} type="button" className={`toggle-chip ${Number(val) === m ? 'active' : ''}`} aria-pressed={Number(val) === m} disabled={busy || !lim} onClick={() => setVal(String(m))}>
+            {m}만
+          </button>
+        ))}
+        <input
+          className="er-input dt-num"
+          type="number"
+          inputMode="decimal"
+          min={minMan}
+          max={capMan}
+          step={1}
+          placeholder="직접 입력(만원)"
+          aria-label={aria}
+          value={val}
+          onChange={(e) => setVal(e.target.value)}
+          disabled={busy || !lim}
+        />
+      </div>
+    </div>
+  )
+  return (
+    <Collapsible title="수동매매 한도" summary={summary} warn={!!error && !lim} storageKey="at-dlim-open">
+      {field('1건 한도(만원)', per, setPer, '1건 한도(만원)')}
+      {field('하루 한도(만원)', daily, setDaily, '하루 한도(만원)')}
+      {(per !== '' || daily !== '') && !valid && (
+        <div className="at-sub at-warn-text">1건은 {minMan}만원 이상, 하루는 1건 이상, 둘 다 {capMan}만원 이하로 입력합니다.</div>
+      )}
+      <div className="at-row at-row-start">
+        <button type="button" className="btn btn-secondary btn-sm" disabled={busy || !lim || !valid || !changed} onClick={save}>
+          {busy ? '저장 중…' : '저장'}
+        </button>
+      </div>
+      <div className="at-sub">자동매매 한도와 별개입니다. 어떤 경우에도 {capMan}만원을 넘지 않습니다.</div>
+      {error && <div className="at-sub at-warn-text" role="alert">{error}</div>}
+      {notice && <div className="at-sub at-notice" role="status">{notice}</div>}
+    </Collapsible>
   )
 }
 
@@ -225,17 +316,6 @@ function OvernightForcePanel({ state, onSaved }) {
   )
 }
 
-function rateClass(rate) {
-  if (rate === null || rate === undefined) return ''
-  return rate > 0 ? 'up' : rate < 0 ? 'down' : ''
-}
-
-function rateLabel(rate) {
-  if (rate === null || rate === undefined) return '-'
-  const sign = rate > 0 ? '+' : ''
-  return `${sign}${rate.toFixed(2)}%`
-}
-
 function priceLabel(v) {
   return v === null || v === undefined ? '-' : `${numFmt.format(v)}원`
 }
@@ -255,6 +335,7 @@ function formatDateTime(iso) {
 }
 
 const EVENT_TYPE_LABEL = {
+  settings_change: '설정 변경',
   entry: '진입',
   trail_activate: '트레일 전환',
   exit_trail: '트레일 청산',
@@ -277,55 +358,15 @@ const EVENT_TYPE_LABEL = {
   sell_pending_auction: '동시호가 매도 대기',
 }
 
-// 이 페이지가 보여주는 값들은 전부 PLAN.md §5.54/§5.55에서 사용자가 직접 확정한
-// 규칙 그대로다 — "이 조합이 좋다"는 판단 문구가 아니라 지금 설정된 규칙 자체를
-// 고정 텍스트로 서술한다(house rule §5).
-// 수량 표기 — 보유 중이면 실제 수량, 대기 중이면 한도 안내(수량은 주문 시점 호가·주문가능금액으로 결정).
-const qtyRuleText = (target) =>
-  target.qty
-    ? `${target.qty}주 보유`
-    : `1회 매수 ${manwon(target.order_amount_effective ?? target.max_order_notional ?? 50000)} 한도 내 최대 수량`
-
-const buildStrategyRules = (target) => [
-  {
-    label: '대상 종목',
-    value: target ? `${target.name} (${target.code}) 고정 · ${qtyRuleText(target)}` : '-',
-  },
-  { label: '진입 조건', value: 'ma_cross.state == "golden" AND volume_spike.is_spike == true' },
-  {
-    label: '청산(자동 진입 · 트레일링 스탑)',
-    value: '진입가 대비 +1% 도달 시 트레일 모드 전환 → 이후 고점(peak) 대비 -0.5% 이상 반납 시 매도 (§5.83, ratchet 방식)',
-  },
-  { label: '손절', value: '상태 무관, 진입가 대비 -1.5% 이하 도달 시 즉시 매도(리스크 경보 활성 중엔 -0.8%로 임시 축소)' },
-  {
-    label: '진입 시간 제한 (§5.55-1)',
-    value: '신규 진입은 09:10~15:10 KST 정규장에서만 — 장 시작 전·동시호가·장 마감 후엔 금지, 손절/청산은 항상 작동',
-  },
-  {
-    label: '장마감 전 조건부 오버나잇 청산 (§5.55-2)',
-    value:
-      '15:10 KST 이후 보유 중이면: 리스크 경보 활성 시 무조건 청산. 아니면 (평가손익>0) AND (status=="trailing") AND (15:10 코스피 외국인 현물 장중 순매수>0) 셋 다 충족해야 오버나잇 허용, 하나라도 실패 시 무조건 청산',
-  },
-  {
-    label: '리스크 경보 연동 (§5.55-3)',
-    value: '서킷브레이커/사이드카/거래량급증/수급가속도 경보 활성 중엔 신규 진입 금지 + 보유 중 손절선 -0.8%로 임시 축소',
-  },
-  {
-    label: '수급 방향 전환 조기청산 (§5.55-4)',
-    value: '진입 시점 외인 현물 누적 순매수 부호가 반전되면(매수→매도 등) 가격 조건과 무관하게 조기 청산',
-  },
-]
-
-function multipleBadge(multiple) {
-  // 한국 관행: 레버리지(상승 베팅)=빨강, 인버스(하락 베팅)=파랑
-  if (multiple > 1) return { label: `레버리지${multiple}X`, cls: 'up' }
-  if (multiple < 0) return { label: '인버스', cls: 'down' }
-  return { label: '1배', cls: '' }
+// 레버리지/인버스 구분은 분류일 뿐이라 방향색(--up/--down)을 쓰지 않는다(중립 윤곽).
+function multipleLabel(multiple) {
+  if (multiple > 1) return `레버리지${multiple}X`
+  if (multiple < 0) return '인버스'
+  return '1배'
 }
 
 function MultipleBadge({ multiple }) {
-  const b = multipleBadge(multiple)
-  return <span className={`at-mult ${b.cls}`}>{b.label}</span>
+  return <span className="at-mult">{multipleLabel(multiple)}</span>
 }
 
 // 수동 매수 종목 후보 관리 (PLAN.md §5.89-1) — 추천(읽기전용) / 후보(사용자 고정, 추가·삭제).
@@ -435,7 +476,7 @@ function CandidatePanel() {
 function SyncButton({ onSync, busy, result, error }) {
   return (
     <div className="at-block">
-      <div className="at-k">실계좌 동기화 — 위 보유 현황이 실제 계좌와 다른 것 같을 때 (잔고만 조회·정정, 새 주문 없음)</div>
+      <div className="at-sub">위 보유 현황이 실제 계좌와 다른 것 같을 때 누릅니다. 잔고만 조회·정정하며 새 주문은 나가지 않습니다.</div>
       <div className="at-row at-row-start">
         <button type="button" className="btn btn-secondary" disabled={busy} onClick={onSync}>
           {busy ? '확인 중…' : '동기화'}
@@ -449,78 +490,6 @@ function SyncButton({ onSync, busy, result, error }) {
           </span>
         )}
       </div>
-    </div>
-  )
-}
-
-// 엔진 전략 상세 — 청산 요약은 위 수동 매매 블록에 있으므로 여기는 접어 둔다.
-function StrategyPanel({ target }) {
-  const rules = buildStrategyRules(target)
-  return (
-    <details className="at-block at-details">
-      <summary>전략 규칙 상세 (진입 조건·시간 제한·리스크 연동 포함)</summary>
-      <p className="at-note">사용자가 직접 확정한 값입니다. 지금 설정된 규칙 그대로이며 매매 판단 문구가 아닙니다.</p>
-      <div className="at-scroll">
-        <table className="at-table at-table-rules">
-          <tbody>
-            {rules.map((r) => (
-              <tr key={r.label}>
-                <th scope="row">{r.label}</th>
-                <td>{r.value}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </details>
-  )
-}
-
-const ENTRY_SOURCE_LABEL = { auto: '자동 진입', manual: '수동 진입' }
-
-// 진입 방식별(자동/수동) 성과 요약(PLAN.md §5.76) — AutoTradeLog를 그대로
-// 집계한 결과를 보여줄 뿐, "자동매매를 꺼라/켜라" 같은 판단 문구는 만들지
-// 않는다(숫자만 표시, 종합 판단은 사용자 몫).
-function PerformancePanel({ data, loading, error }) {
-  return (
-    <div className="at-block">
-      <div className="at-k">진입 방식별 성과 — 완결된 거래만 집계합니다(청산 안 된 보유 중 포지션은 제외).</div>
-      {loading && <div className="state">불러오는 중…</div>}
-      {error && <div className="state">불러오기 실패: {error}</div>}
-      {!loading && !error && data && (
-        <>
-          <div className="at-scroll">
-            <table className="at-table">
-              <thead>
-                <tr>
-                  {['진입 방식', '거래 수', '승률', '평균 수익률', '누적 수익률'].map((h) => (
-                    <th key={h}>{h}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {['auto', 'manual'].map((source) => {
-                  const g = data.by_source[source]
-                  return (
-                    <tr key={source}>
-                      <td className="nowrap">{ENTRY_SOURCE_LABEL[source]}</td>
-                      <td>{g.n}건</td>
-                      <td>{g.win_rate_pct === null ? '-' : `${g.win_rate_pct.toFixed(1)}%`}</td>
-                      <td className={rateClass(g.avg_return_pct)}>{rateLabel(g.avg_return_pct)}</td>
-                      <td className={rateClass(g.cumulative_return_pct)}>{rateLabel(g.cumulative_return_pct)}</td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-          </div>
-          {data.anomalies.length > 0 && (
-            <div className="at-sub">
-              집계에서 제외된 이상 항목 {data.anomalies.length}건이 있습니다(진입·청산 짝을 찾지 못함).
-            </div>
-          )}
-        </>
-      )}
     </div>
   )
 }
@@ -547,7 +516,7 @@ function LogPanel({
   const rangeEnd = offset + rows.length
   return (
     <div className="at-block">
-      <div className="at-k">매매일지 (감사 로그, 최신이 위) — 실행뿐 아니라 판단 근거(신호값)까지 그대로 기록합니다.</div>
+      <div className="at-sub">최신이 위. 실행뿐 아니라 판단 근거(신호값)까지 그대로 기록합니다.</div>
       <div className="at-row at-row-start at-log-bar">
         <label className="at-date">
           날짜
@@ -619,6 +588,19 @@ function LogPanel({
   )
 }
 
+// ① 설정 접이식 요약 — 닫혀 있어도 현재 수량 설정과 오버나잇 상태가 보이게(오늘 무조건 오버나잇이면 주황 배지).
+function settingsSummary(state) {
+  const t = state?.target
+  const fixed = t?.order_mode === 'fixed_qty' && t?.order_fixed_qty != null
+  const size = fixed ? `${t.order_fixed_qty}주 고정` : t?.order_amount_effective != null ? `1회 ${manwon(t.order_amount_effective)}` : '-'
+  return state?.overnight_force?.active ? (
+    <>{size} · <span className="badge badge-warn">오늘 무조건 오버나잇</span></>
+  ) : (
+    `${size} · 오버나잇 판단 규칙대로`
+  )
+}
+
+
 // 자동매매 전용 탭(PLAN.md §5.54) — 대시보드와 분리된 이유: 사용자 지적("완전자동매매인데
 // 히스토리 관리해야, 탭 하나 따로 만들어야, 대시보드에서 관리하면 안 된다"). 킬스위치는
 // 기본 꺼짐(서버 마이그레이션이 enabled=false로 시드)이며, 이 페이지는 그 상태를
@@ -638,12 +620,8 @@ export default function AutoTradePage() {
   // PLAN.md §5.73 — 기본은 실제 체결된 거래만(showAll=false -> tradesOnly=true).
   const [logShowAll, setLogShowAll] = useState(false)
 
-  // PLAN.md §5.76 — 진입 방식별 성과 요약. 로그 전체를 훑는 집계라 15초
-  // 타이머엔 얹지 않고, 마운트 시 1회 + 로그가 실제로 바뀔 만한 시점(수동
-  // 매수/매도 직후)에만 다시 불러온다.
-  const [perfData, setPerfData] = useState(null)
-  const [perfLoading, setPerfLoading] = useState(true)
-  const [perfError, setPerfError] = useState(null)
+  // ③ 기록·성적 — 수동 매수/매도·동기화 직후 다시 불러오도록 키를 올린다(내부 fetch는 TradeRecordsPanel).
+  const [recKey, setRecKey] = useState(0)
 
   // PLAN.md §5.56 — 자동 감지 엔진 위에 얹는 수동 매수/매도 버튼 상태.
   const [manualBuyBusy, setManualBuyBusy] = useState(false)
@@ -696,12 +674,7 @@ export default function AutoTradePage() {
   }
 
   const loadPerformance = () => {
-    setPerfLoading(true)
-    setPerfError(null)
-    return fetchAutoTradePerformance()
-      .then(setPerfData)
-      .catch((e) => setPerfError(e.message))
-      .finally(() => setPerfLoading(false))
+    setRecKey((k) => k + 1)
   }
 
   const handleLogDateChange = (nextDate) => {
@@ -735,13 +708,6 @@ export default function AutoTradePage() {
     }, 15000)
     return () => clearInterval(timer)
   }, [logDate, logOffset, logShowAll])
-
-  // 성과 요약은 로그 필터(날짜/페이지/차단·오류 포함 토글)와 무관하게 로그
-  // 전체를 훑는 집계라 마운트 시 한 번만 불러온다(위 15초 타이머엔 얹지
-  // 않음 — 매매일지 자체가 바뀔 때만 다시 불러오면 충분).
-  useEffect(() => {
-    loadPerformance()
-  }, [])
 
   const handleToggle = async (nextEnabled) => {
     setToggleError(null)
@@ -820,46 +786,70 @@ export default function AutoTradePage() {
       {manualBuyError && <div className="state">수동 매수 실패: {manualBuyError}</div>}
       {manualSellError && <div className="state">수동 매도 실패: {manualSellError}</div>}
 
-      <h2 className="mt-title at-section-title">① 자동매매 (0167A0)</h2>
-      <StatusBar state={state} onToggle={handleToggle} busy={toggleBusy} />
+      {/* ① 자동매매 — 엔진 상태·지금 감지 중/포지션·오늘·규칙·설정 */}
+      <SectionCard
+        title="① 자동매매"
+        ariaLabel="자동매매"
+        source="auto"
+        aside={<EngineSwitch state={state} onToggle={handleToggle} busy={toggleBusy} />}
+        hero={<AutoHero state={state} onSell={handleManualSell} sellBusy={manualSellBusy} />}
+      >
+        {!state && !stateError && <div className="at-block"><div className="mt-skel at-chart-skel" aria-hidden="true" /></div>}
+        {state && holding && <PositionCard state={state} onUpdateRules={handleUpdateRules} />}
+        {state && !holding && <EngineWatch state={state} />}
+        {holding && manualBuyNotice && <div className="at-sub at-notice" role="status">{manualBuyNotice}</div>}
+        {state && <TodayGroup rows={todayRows} loading={todayLoading} error={todayError} qty={qty} />}
+        <EngineRules state={state} />
+        {state && (
+          <Collapsible title="설정" summary={settingsSummary(state)} storageKey="at-settings-open">
+            <div className="at-set-body">
+              <OrderAmountPanel state={state} onSaved={loadState} />
+              <OvernightForcePanel state={state} onSaved={loadState} />
+            </div>
+          </Collapsible>
+        )}
+      </SectionCard>
 
-      {!state && !stateError && <div className="at-card"><div className="mt-skel at-chart-skel" aria-hidden="true" /></div>}
-      {state && holding && (
-        <PositionCard state={state} onSell={handleManualSell} sellBusy={manualSellBusy} onUpdateRules={handleUpdateRules} />
-      )}
-      {state && !holding && (
-        <WaitingCard state={state} onBuy={handleManualBuy} buyBusy={manualBuyBusy} buyNotice={manualBuyNotice} />
-      )}
-      {holding && manualBuyNotice && <div className="at-sub at-notice" role="status">{manualBuyNotice}</div>}
+      {/* ② 수동매매 — 모니터 종목(직접 매매 경로) + 자동매매 대상 0167A0(자동매매 수동 매수 경로) */}
+      <DirectTradePanel autoState={state} onAutoBuy={handleManualBuy} autoBuyBusy={manualBuyBusy} autoBuyNotice={manualBuyNotice} />
 
-      {state && <OvernightForcePanel state={state} onSaved={loadState} />}
-      {state && <OrderAmountPanel state={state} onSaved={loadState} />}
+      {/* ③ 기록·성적 */}
+      <TradeRecordsPanel refreshKey={recKey} />
 
-      <TodayLine rows={todayRows} loading={todayLoading} error={todayError} qty={qty} />
-
-      {/* ② 직접 매매(Phase 5.142 2단계) — 자동매매와 스위치·포지션·기록이 모두 별개 */}
-      <DirectTradePanel />
-
-      <Collapsible title="기록·설정" summary="성과 · 전체 일지 · 엔진 규칙 · 후보 종목 · 실계좌 동기화" storageKey="at-records-open">
-        <p className="at-note">이 영역에서는 주문이 나가지 않습니다(동기화는 잔고 조회·정정만).</p>
-        <PerformancePanel data={perfData} loading={perfLoading} error={perfError} />
-        <LogPanel
-          rows={logRows}
-          loading={logLoading}
-          error={logError}
-          date={logDate}
-          onDateChange={handleLogDateChange}
-          offset={logOffset}
-          total={logTotal}
-          onPrevPage={handleLogPrevPage}
-          onNextPage={handleLogNextPage}
-          showAll={logShowAll}
-          onShowAllChange={handleLogShowAllChange}
-        />
-        <StrategyPanel target={state?.target} />
-        <CandidatePanel />
-        <SyncButton onSync={handleSync} busy={syncBusy} result={syncResult} error={syncError} />
-      </Collapsible>
+      {/* ④ 엔진 기록·설정 — 주문이 나가지 않는 영역 */}
+      <SectionCard
+        title="④ 엔진 기록·설정"
+        ariaLabel="엔진 기록·설정"
+        hero={<p className="at-sub">이 영역에서는 주문이 나가지 않습니다(동기화는 잔고 조회·정정만).</p>}
+      >
+        <Collapsible title="전체 매매일지" summary="날짜별 조회 · 오늘 일지는 ①에" storageKey="at-log-open">
+          <LogPanel
+            rows={logRows}
+            loading={logLoading}
+            error={logError}
+            date={logDate}
+            onDateChange={handleLogDateChange}
+            offset={logOffset}
+            total={logTotal}
+            onPrevPage={handleLogPrevPage}
+            onNextPage={handleLogNextPage}
+            showAll={logShowAll}
+            onShowAllChange={handleLogShowAllChange}
+          />
+        </Collapsible>
+        <Collapsible title="후보 종목" summary="수동 매수 종목 후보 · 시스템 추천" storageKey="at-cand-open">
+          <CandidatePanel />
+        </Collapsible>
+        <Collapsible
+          title="실계좌 동기화"
+          summary={syncError ? `정정 실패: ${syncError}` : syncResult ? (syncResult.corrected ? '정정함' : `일치 확인 — 실보유 ${syncResult.actual_qty}주`) : '보유 현황이 실계좌와 다를 때'}
+          warn={!!syncError}
+          storageKey="at-sync-open"
+        >
+          <SyncButton onSync={handleSync} busy={syncBusy} result={syncResult} error={syncError} />
+        </Collapsible>
+        <DirectLimitsCollapsible />
+      </SectionCard>
     </div>
   )
 }

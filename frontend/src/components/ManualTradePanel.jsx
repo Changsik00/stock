@@ -36,13 +36,14 @@ const fmtHm = (iso) => {
 // 조건별 발동가 방향 — 이상(익절·목표가) / 이하(손절·손절가·고점 대비 하락).
 const dirOf = (kind) => (kind === 'take_profit_pct' || kind === 'target_price' ? '이상' : '이하')
 
-// 접힘 상태를 localStorage에 기억한다(기본 접힘).
-function usePersistedOpen(key) {
+// 펼침 상태를 localStorage에 기억한다(저장값이 없으면 defaultOpen, 기본 접힘).
+function usePersistedOpen(key, defaultOpen = false) {
   const [open, setOpen] = useState(() => {
     try {
-      return window.localStorage.getItem(key) === '1'
+      const v = window.localStorage.getItem(key)
+      return v == null ? defaultOpen : v === '1'
     } catch {
-      return false
+      return defaultOpen
     }
   })
   const set = (v) => {
@@ -231,8 +232,9 @@ function GuideBody({ base, onApply, current, disabled, direct = false }) {
 }
 
 // 접기/펼치기 — 접힌 상태에서도 현재 조건 요약 한 줄(손절 없으면 주황)을 보여준다.
-export function Collapsible({ title, summary, warn, badge, storageKey, children }) {
-  const [open, setOpen] = usePersistedOpen(storageKey)
+// 매매 탭의 접기 컴포넌트는 이것 하나다: 구분선 위 한 행 = 쉐브론 + 제목 + 접혔을 때 요약(모바일은 아래줄).
+export function Collapsible({ title, summary, warn, badge, storageKey, defaultOpen = false, children }) {
+  const [open, setOpen] = usePersistedOpen(storageKey, defaultOpen)
   const bodyId = useId()
   return (
     <div className="at-cond">
@@ -715,7 +717,6 @@ export default function ManualBuyBox({ state, onBuy, buyBusy, buyNotice }) {
 
   return (
     <div className="at-manual-buy">
-      <div className="at-k">직접 고른 청산 조건으로 {targetLabel}를 {fixedQty != null ? `${limitText}(검증 모드)로` : `${limitText} 내 최대 수량으로`} 매수합니다.</div>
       <Collapsible title="청산 조건" summary={summary} warn={stopless || nErr > 0} badge={badge} storageKey="at-cond-open-buy">
         <RuleEditor
           rules={rules}
@@ -735,7 +736,7 @@ export default function ManualBuyBox({ state, onBuy, buyBusy, buyNotice }) {
       <div className="at-row at-row-start">
         <button
           type="button"
-          className="btn at-btn-buy"
+          className="btn btn-primary"
           disabled={!canBuy || buyBusy || checking || nErr > 0}
           onClick={handleBuyClick}
         >

@@ -87,6 +87,8 @@
 ## 색 의미 규칙
 
 `--up/--down`은 가격 방향 전용(버튼·분류·상태 표시에 쓰지 않는다). 주황(`--warn-text`, `badge-warn`)은 주의/경고. 회색은 중립. 글자를 투명도로 흐리게 하지 말고 `--text-secondary/-muted` 토큰을 쓴다.
+보라(`--src-auto-*`)=자동매매 출처, 청록(`--src-manual-*`)=수동매매 출처. 거래·섹션의 출처 분류 전용이며 방향·경고 의미가 없다.
+매매 탭 섹션 카드(①~④)는 `TradeSection.jsx`의 `SectionCard`(헤더 → 핵심 한 줄 → 구분선 그룹/`Collapsible`) 한 구조를 쓴다. 접기는 `Collapsible` 하나만, 카드 안 테두리 박스 중첩 금지.
 
 ## 새 UI 추가 시
 

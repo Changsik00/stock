@@ -74,6 +74,12 @@
   --badge-warn-fg: #9a3412;
   /* 배경 위 '글자' 용 주황(변동성 레짐 경고 등) — badge-warn-fg는 주황 배지 위 글자색이라 일반 배경에선 안 보임 */
   --warn-text: #b45309;
+  --src-auto-bg: #ede9fe; /* 거래 출처 분류색 — 보라=자동매매 (방향·경고 의미 없음) */
+  --src-auto-fg: #5b3fc4;
+  --src-manual-bg: #cffafe; /* 청록=수동매매 */
+  --src-manual-fg: #0b6f7a;
+  --light-ok: #12805c; /* 체크리스트 신호등 우호(초록). 가격 방향색(--up/--down)과 겹치지 않게 별도 토큰 */
+  --light-bad: #b0245a; /* 체크리스트 신호등 비우호 — 빨강은 가격 상승색이라 자홍 계열 */
   --badge-info-bg: #dbeafe;
   --badge-info-fg: #1e3a8a;
 
@@ -159,6 +165,12 @@
     --badge-warn-bg: #fb923c;
     --badge-warn-fg: #431407;
     --warn-text: #fdba74;
+    --src-auto-bg: #2e2357;
+    --src-auto-fg: #b3a1ff;
+    --src-manual-bg: #0f3a40;
+    --src-manual-fg: #5fd0d9;
+    --light-ok: #3ec79a;
+    --light-bad: #f06fa4;
     --badge-info-bg: #60a5fa;
     --badge-info-fg: #0c1c3d;
 
@@ -227,6 +239,12 @@
   --badge-warn-bg: #fb923c;
   --badge-warn-fg: #431407;
   --warn-text: #fdba74;
+  --src-auto-bg: #2e2357;
+  --src-auto-fg: #b3a1ff;
+  --src-manual-bg: #0f3a40;
+  --src-manual-fg: #5fd0d9;
+  --light-ok: #3ec79a;
+  --light-bad: #f06fa4;
   --badge-info-bg: #60a5fa;
   --badge-info-fg: #0c1c3d;
 
@@ -2507,11 +2525,7 @@ button.fa-row:hover { background: var(--chip-bg); }
 .at-v { font-size: var(--fs-title); font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .at-v-sm { font-size: var(--fs-body); }
 .at-trade { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: var(--sp-4); }
-.at-btn-buy, .at-btn-sell { min-width: 112px; font-weight: 700; color: var(--btn-primary-fg); }
-.at-btn-buy, .at-btn-buy:hover:not(:disabled) { background: var(--up); border-color: var(--up); }
-.at-btn-sell, .at-btn-sell:hover:not(:disabled) { background: var(--down); border-color: var(--down); }
-.at-btn-buy:hover:not(:disabled), .at-btn-sell:hover:not(:disabled) { filter: brightness(0.92); }
-.at-rules { border: 1px solid var(--border); border-radius: 10px; padding: var(--sp-3); min-width: 0; }
+.at-rules { min-width: 0; }
 .at-rules-title { font-size: var(--fs-body); font-weight: 700; margin-bottom: var(--sp-2); }
 .at-rule-list { list-style: none; margin: 0 0 var(--sp-2); padding: 0; }
 .at-rule { display: grid; grid-template-columns: 7.5em minmax(0, 1fr); gap: 2px var(--sp-2); padding: var(--sp-1) 0; border-top: 1px solid var(--border); font-size: var(--fs-label); }
@@ -2522,8 +2536,6 @@ button.fa-row:hover { background: var(--chip-bg); }
 .at-list { margin-top: var(--sp-1); }
 .at-item { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); padding: var(--sp-1) 0; font-size: var(--fs-body); }
 .at-mult { font-size: var(--fs-label); font-weight: 700; border: 1px solid var(--axis); color: var(--text-secondary); border-radius: 999px; padding: 0 var(--sp-2); }
-.at-mult.up { color: var(--up); border-color: var(--up); }
-.at-mult.down { color: var(--down); border-color: var(--down); }
 .at-details > summary { cursor: pointer; font-size: var(--fs-body); font-weight: 600; }
 .at-details > summary:focus-visible { outline: 2px solid var(--series-price); outline-offset: 2px; }
 .at-scroll { overflow-x: auto; max-width: 100%; margin-top: var(--sp-2); }
@@ -2541,7 +2553,6 @@ button.fa-row:hover { background: var(--chip-bg); }
 }
 @media (max-width: 640px) {
   .at-area { padding: var(--sp-3); }
-  .at-btn-buy, .at-btn-sell { min-height: 44px; flex: 1 1 0; }
   .at-rule { grid-template-columns: minmax(0, 1fr); }
   .at-rule-price { grid-column: 1; }
 }
@@ -2549,17 +2560,18 @@ button.fa-row:hover { background: var(--chip-bg); }
 .at-table-log .at-reason { min-width: 240px; }
 
 /* 수동 매수 청산 조건: 접기/펼치기 + 편집기 + 선택 목록 */
-.at-cond { border: 1px solid var(--border); border-radius: 10px; margin-top: var(--sp-2); min-width: 0; }
-.at-cond-toggle { display: flex; align-items: center; gap: var(--sp-2); width: 100%; min-height: 36px; padding: var(--sp-1) var(--sp-3); background: transparent; border: 0; border-radius: 10px; color: var(--text-primary); font: inherit; font-size: var(--fs-body); text-align: left; cursor: pointer; transition: background-color 0.12s; }
-.at-cond-toggle:hover { background: var(--chip-bg); }
-.at-cond-toggle:focus-visible { outline: 2px solid var(--series-price); outline-offset: 1px; }
-.at-cond-chev { flex: none; color: var(--text-secondary); transition: transform 0.15s; }
+.at-cond { border-top: 1px solid var(--border); min-width: 0; }
+.at-cond-toggle { display: flex; align-items: center; gap: var(--sp-2); width: 100%; min-height: 36px; padding: var(--sp-2) 0; background: transparent; border: 0; color: var(--text-primary); font: inherit; font-size: var(--fs-body); text-align: left; cursor: pointer; }
+.at-cond-toggle:hover .at-cond-chev { color: var(--text-primary); }
+.at-cond-toggle:focus-visible { outline: 2px solid var(--series-price); outline-offset: 2px; border-radius: var(--sp-1); }
+.at-cond-chev { flex: none; color: var(--text-secondary); transition: transform 0.15s, color 0.12s; }
 .at-cond-chev.is-open { transform: rotate(90deg); }
 .at-cond-title { flex: none; font-weight: 700; }
-.at-cond-summary { min-width: 0; flex: 1 1 auto; font-size: var(--fs-label); color: var(--text-secondary); overflow-wrap: anywhere; }
+.at-cond-summary { min-width: 0; flex: 1 1 0; margin-left: var(--sp-2); text-align: right; font-size: var(--fs-label); color: var(--text-secondary); overflow-wrap: anywhere; }
 .at-cond-summary.at-warn-text { color: var(--warn-text); }
-.at-cond-body { padding: var(--sp-1) var(--sp-3) var(--sp-3); border-top: 1px solid var(--border); }
+.at-cond-body { padding: 0 0 var(--sp-3); }
 .at-cond-body[hidden] { display: none; }
+.at-cond-body > .at-block:first-child, .at-set-body > .at-block:first-child { border-top: 0; padding-top: 0; }
 .at-cond-line { margin-top: var(--sp-1); font-size: var(--fs-body); font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .at-editor { display: flex; flex-direction: column; gap: var(--sp-2); padding-top: var(--sp-2); }
 .at-add { display: flex; flex-wrap: wrap; gap: var(--sp-1); align-items: center; }
@@ -2571,8 +2583,8 @@ button.fa-row:hover { background: var(--chip-bg); }
 .at-amount-form { margin-top: var(--sp-2); }
 .at-combos { display: flex; flex-wrap: wrap; gap: var(--sp-1); align-items: center; }
 .at-combo { display: inline-flex; align-items: center; }
-.at-sel-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
-.at-sel { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px var(--sp-2); align-items: center; padding: var(--sp-1) var(--sp-3); border-top: 1px solid var(--border); font-size: var(--fs-body); }
+.at-sel-list { list-style: none; margin: 0; padding: 0; }
+.at-sel { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px var(--sp-2); align-items: center; padding: var(--sp-1) 0; border-top: 1px solid var(--border); font-size: var(--fs-body); }
 .at-sel:first-child { border-top: 0; }
 .at-sel-label { font-weight: 600; overflow-wrap: anywhere; }
 .at-sel-price { grid-column: 1; font-size: var(--fs-label); color: var(--text-secondary); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
@@ -2580,8 +2592,8 @@ button.fa-row:hover { background: var(--chip-bg); }
 .at-notice { color: var(--text-primary); }
 .at-rules-title .badge { margin-left: var(--sp-2); }
 @media (max-width: 640px) {
-  .at-cond-toggle { min-height: 44px; flex-wrap: wrap; }
-  .at-cond-summary { flex-basis: 100%; }
+  .at-cond-toggle { min-height: 44px; flex-wrap: wrap; row-gap: 0; }
+  .at-cond-summary { flex-basis: 100%; margin-left: 0; padding-left: calc(12px + var(--sp-2)); text-align: left; }
   .at-add .btn { min-height: 44px; }
 }
 /* 조건 분석: 오류(주황 진하게·채움) / 주의(주황 연하게·윤곽) / 시나리오(회색 중립). 빨강·파랑은 쓰지 않는다. */
@@ -2594,8 +2606,8 @@ button.fa-row:hover { background: var(--chip-bg); }
 .at-an-err { background: var(--badge-warn-bg); color: var(--badge-warn-fg); font-weight: 600; }
 .at-an-warn { border: 1px dashed var(--warn-text); color: var(--warn-text); }
 .at-an-err b, .at-an-warn b { margin-right: var(--sp-1); }
-.at-scn-list { list-style: none; margin: var(--sp-1) 0 0; padding: 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
-.at-scn-row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: var(--sp-1) var(--sp-3); padding: var(--sp-1) var(--sp-3); border-top: 1px solid var(--border); font-size: var(--fs-label); font-variant-numeric: tabular-nums; }
+.at-scn-list { list-style: none; margin: var(--sp-1) 0 0; padding: 0; }
+.at-scn-row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: var(--sp-1) var(--sp-3); padding: var(--sp-1) 0; border-top: 1px solid var(--border); font-size: var(--fs-label); font-variant-numeric: tabular-nums; }
 .at-scn-row:first-child { border-top: 0; }
 .at-scn-title { color: var(--text-secondary); overflow-wrap: anywhere; }
 .at-scn-result { color: var(--text-primary); overflow-wrap: anywhere; }
@@ -2935,12 +2947,12 @@ button.fa-row:hover { background: var(--chip-bg); }
 
 /* ② 직접 매매(Phase 5.142 2단계) — 기존 .at-* 토큰·버튼 시스템 재사용. 방향색은 가격·손익에만. */
 .at-section-title { margin: 0; }
-.dt-card { gap: var(--sp-2); }
 .dt-limits { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-4); font-size: var(--fs-body); font-variant-numeric: tabular-nums; }
 .dt-limits b { font-weight: 700; }
 .dt-form { display: flex; flex-direction: column; gap: var(--sp-2); }
 .dt-select { flex: 1 1 200px; min-width: 0; }
 .dt-num { flex: 1 1 120px; min-width: 0; max-width: 220px; }
+.dt-max-val { flex: 1 1 120px; font-size: var(--fs-body); font-weight: 700; font-variant-numeric: tabular-nums; }
 .dt-quote { font-size: var(--fs-body); font-weight: 600; font-variant-numeric: tabular-nums; display: inline-flex; align-items: baseline; gap: var(--sp-2); }
 .dt-na { color: var(--text-secondary); }
 .dt-skel { height: 64px; }
@@ -2954,7 +2966,8 @@ button.fa-row:hover { background: var(--chip-bg); }
 .dt-pv-row dd.up { color: var(--up); }
 .dt-pv-row dd.down { color: var(--down); }
 .dt-pos-list, .dt-closed-list { list-style: none; margin: var(--sp-1) 0 0; padding: 0; }
-.dt-pos { padding: var(--sp-3); border: 1px solid var(--border); border-radius: 10px; margin-top: var(--sp-2); min-width: 0; }
+.dt-pos { padding: var(--sp-3) 0; border-top: 1px solid var(--border); min-width: 0; }
+.dt-pos:first-child { border-top: 0; padding-top: var(--sp-2); }
 .dt-pos-name { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); font-size: var(--fs-body); }
 .dt-pos-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: var(--sp-2) var(--sp-3); margin-top: var(--sp-2); }
 .dt-pos-edit { margin-top: var(--sp-2); border-top: 1px solid var(--border); padding-top: var(--sp-2); }
@@ -2962,3 +2975,80 @@ button.fa-row:hover { background: var(--chip-bg); }
 @media (max-width: 640px) {
   .dt-pv-row { grid-template-columns: 1fr; gap: 0; }
 }
+
+/* ③ 기록·성적(Phase 5.149) — 성적 카드 격자·내역 표 */
+.tr-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-2) var(--sp-4); }
+.tr-stat { min-width: 0; }
+.tr-stat-v { font-size: var(--fs-title); font-weight: 700; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.tr-table { min-width: 720px; }
+.tr-skel { height: 96px; }
+@media (max-width: 640px) {
+  .tr-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.tr-stat-v.up { color: var(--up); }
+.tr-stat-v.down { color: var(--down); }
+.at-set-body { display: flex; flex-direction: column; gap: var(--sp-2); }
+.dt-auto-note { margin-top: var(--sp-2); }
+.dt-opt-off { color: var(--text-muted); }
+
+/* 매수 환경 체크리스트(BuyChecklist.jsx, Phase 5.149B) — 신호등: 우호=--light-ok, 주의=--warn-text, 비우호=--light-bad, 확인 불가=회색. --up/--down 미사용 */
+.bc { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0; }
+.bc-head { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: var(--sp-1) var(--sp-3); }
+.bc-title { font-size: var(--fs-body); font-weight: 700; }
+.bc-skel { height: 160px; }
+.bc-error { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); border: 1px solid var(--warn-text); border-radius: 10px; color: var(--warn-text); font-size: var(--fs-label); }
+.bc-list { list-style: none; margin: 0; padding: 0; }
+.bc-row { display: flex; gap: var(--sp-3); padding: var(--sp-2) 0; border-top: 1px solid var(--border); min-width: 0; }
+.bc-row:first-child { border-top: 0; }
+.bc-dot { flex: none; width: 12px; height: 12px; border-radius: 50%; margin-top: 4px; background: var(--axis); }
+.bc-green .bc-dot { background: var(--light-ok); }
+.bc-yellow .bc-dot { background: var(--warn-text); }
+.bc-red .bc-dot { background: var(--light-bad); }
+.bc-main { flex: 1; min-width: 0; }
+.bc-line { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 0 var(--sp-3); font-size: var(--fs-body); }
+.bc-label { font-weight: 600; }
+.bc-state { font-variant-numeric: tabular-nums; color: var(--text-secondary); }
+.bc-state-word { font-weight: 600; }
+.bc-green .bc-state-word { color: var(--light-ok); }
+.bc-yellow .bc-state-word { color: var(--warn-text); }
+.bc-red .bc-state-word { color: var(--light-bad); }
+.bc-na .bc-label, .bc-na .bc-state { color: var(--text-secondary); }
+.bc-reason { margin-top: 0; }
+.bc-empty { padding: var(--sp-3); border: 1px dashed var(--axis); border-radius: 10px; }
+
+/* ===== 매매 탭 섹션 카드 통일 (Phase 5.150) — 카드 4개가 같은 구조: 헤더(제목+상태) → 핵심 한 줄 → 구분선 그룹/접기 ===== */
+.at-page .badge { font-size: var(--fs-label); }
+.at-sec.at-card { gap: 0; }
+.at-sec-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--sp-2) var(--sp-3); margin-bottom: var(--sp-3); }
+.at-sec-title { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
+.at-sec .mt-title { margin: 0; }
+.at-sec-aside { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); }
+.at-sec-hero { display: flex; flex-direction: column; gap: var(--sp-1); padding-bottom: var(--sp-3); min-width: 0; }
+.at-sec-hero .at-sub, .at-sec-hero p { margin: 0; }
+.at-hero-row { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: var(--sp-3); }
+.at-hero-main { display: flex; flex-direction: column; gap: var(--sp-1); min-width: 0; }
+.at-hero-label { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); }
+.at-hero-main .at-hero { line-height: 1.2; }
+.at-today-line { margin: 0; }
+.at-today-raw { display: block; margin-top: 2px; color: var(--text-secondary); }
+.at-row-chips { display: flex; gap: var(--sp-1); }
+.dt-limits { margin-top: var(--sp-1); }
+.dt-quote { margin-top: var(--sp-1); }
+.dt-row0 { margin-top: 0; }
+.dt-select { flex: none; width: 100%; max-width: 420px; }
+
+/* 거래 출처 분류색 — 보라=자동매매, 청록=수동매매. 방향·경고 의미 없음(--up/--down/--warn-text와 별개 토큰). */
+.badge.at-src-auto { background: var(--src-auto-bg); color: var(--src-auto-fg); }
+.badge.at-src-manual { background: var(--src-manual-bg); color: var(--src-manual-fg); }
+.toggle-chip.active.at-chip-auto { background: var(--src-auto-bg); color: var(--src-auto-fg); border-color: var(--src-auto-fg); }
+.toggle-chip.active.at-chip-manual { background: var(--src-manual-bg); color: var(--src-manual-fg); border-color: var(--src-manual-fg); }
+
+/* 체크리스트 접힌 요약 — CSS 점(이모지 아님) + 개수 */
+.bc-sum { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: var(--sp-1) var(--sp-3); }
+.bc-sum-item { display: inline-flex; align-items: center; gap: var(--sp-1); font-weight: 600; color: var(--text-primary); font-variant-numeric: tabular-nums; }
+.bc-sum-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--axis); }
+.bc-sum-dot.is-green { background: var(--light-ok); }
+.bc-sum-dot.is-yellow { background: var(--warn-text); }
+.bc-sum-dot.is-red { background: var(--light-bad); }
+.bc-sum-caution { color: var(--warn-text); }
+@media (max-width: 640px) { .bc-sum { justify-content: flex-start; } }

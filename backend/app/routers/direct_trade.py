@@ -4,6 +4,7 @@
 (자동매매 상태·킬스위치·``_position_lock`` 미사용 — 모듈 docstring 참고).
 
 - ``GET /state``: 스위치·주문 시간대·한도·쓸 수 있는 돈·보유 포지션·최근 기록.
+- ``PUT /limits {max_order_krw, daily_buy_krw}``: 1건·하루 한도 설정(Phase 5.151).
 - ``POST /toggle {enabled}``: 직접 매매 스위치(기본 꺼짐, 자동으로 켜지 않는다).
 - ``POST /buy``: ``acknowledge`` 없이 부르면 **주문 없이 미리보기만** 돌려주고(200 ``{"preview": ...}``), ``acknowledge: true``면 주문한다.
 - ``POST /sell``: 같은 미리보기/실행 패턴. 스위치와 무관하게 허용(팔기는 막지 않음), 주문 시간대는 지킨다.
@@ -22,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..collectors import direct_trader as dt_mod
 from ..db import get_session
 from .auto_trade import ExitRuleIn, _recent_range_stats, _rules_payload
+from .trade_checklist import schedule_snapshot
 
 router = APIRouter(prefix="/api/direct-trade", tags=["direct-trade"])
 
@@ -34,10 +36,16 @@ class BuyBody(BaseModel):
     code: str
     qty: int | None = None
     amount: int | None = None
+    max: bool = False  # 최대 매수 — qty·amount와 배타
     price_mode: Literal["best", "limit"] = "best"
     limit_price: int | None = None
     rules: list[ExitRuleIn] | None = None
     acknowledge: bool = False
+
+
+class LimitsBody(BaseModel):
+    max_order_krw: int
+    daily_buy_krw: int
 
 
 class SellBody(BaseModel):
@@ -72,20 +80,34 @@ async def toggle_direct(body: ToggleBody, session: AsyncSession = Depends(get_se
     return {"enabled": await dt_mod.get_enabled(session)}
 
 
+@router.put("/limits")
+async def put_direct_limits(body: LimitsBody, session: AsyncSession = Depends(get_session)) -> dict:
+    """수동매매 한도 설정(1건·하루, 절대 상한 100만원). 스위치·포지션은 건드리지 않는다."""
+    try:
+        return await dt_mod.set_limits(session, body.max_order_krw, body.daily_buy_krw)
+    except dt_mod.DirectTradeError as e:
+        _raise(e)
+
+
 @router.post("/buy")
 async def buy_direct(body: BuyBody, session: AsyncSession = Depends(get_session)) -> dict:
     req = dt_mod.BuyRequest(
         code=body.code,
         qty=body.qty,
         amount=body.amount,
+        max=body.max,
         price_mode=body.price_mode,
         limit_price=body.limit_price,
         rules=_rules_payload(body.rules),
     )
     try:
-        return await dt_mod.buy(session, req, execute=body.acknowledge)
+        result = await dt_mod.buy(session, req, execute=body.acknowledge)
     except dt_mod.DirectTradeError as e:
         _raise(e)
+    # Phase 5.149B — 실제 체결된 주문이면 그 시점 매수 환경 체크리스트를 기록(실패해도 주문 응답에 영향 없음).
+    if body.acknowledge and result.get("outcome") in ("full", "partial"):
+        schedule_snapshot(req.code.strip(), "direct", result.get("position_id"))  # 백그라운드 — 주문 응답을 늦추지 않는다
+    return result
 
 
 @router.post("/sell")
