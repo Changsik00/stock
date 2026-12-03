@@ -11,12 +11,14 @@
 - 52주 고저는 ``stock_ohlcv``(오늘 제외 최근 365일, 고가/저가가 있는 거래일 120일 이상)에서 하루 한 번 계산해 캐시.
   일봉이 없거나 모자라면 신고가·신저가 판정을 건너뛴다(수집 대상 ``watchlist``에 없는 종목은 일봉이 없을 수 있다).
 - 키움 오류는 경고 로그만 남기고 이번 틱을 건너뛴다(예외를 밖으로 내지 않는다).
-- **2단계(1분봉·보유)**: 같은 틱에서 ① 1분봉 알림(거래량 급증·5/20 이평 교차) — ka10080은 자동매매(1회/분)·지수 분봉
+- **2단계(1분봉·보유)**: 같은 틱에서 ① 1분봉 알림(Phase 5.145: 오늘 기준 추세 전환·오늘 고가/저가 — 건별 거래량·교차·5분 급변 알림은 폐지) — ka10080은 자동매매(1회/분)·지수 분봉
   잡과 버킷을 공유하므로 틱당 최대 ``BARS_PER_TICK``(4)종목만, 마지막 실호출이 오래된 종목부터 라운드로빈으로 읽는다
   (20종목 ≈ 60초에 한 바퀴, 분당 최대 24회). 종목당 최소 ``BAR_MIN_GAP_SEC``(55초) 간격이고, 데이터는
   ``routers.stocks._warm_stock_intraday``(60초 캐시, 자동매매와 같은 소스)라 캐시 적중은 API 비용이 없다.
   ② 보유 종목 수익률 — kt00018(읽기 전용) ``HOLDINGS_POLL_SEC``(60)초마다 1회. 보유 종목은 관심 목록에 없어도 알린다.
   1분봉·보유 오류는 해당 종목/틱만 건너뛴다. **주문은 일절 내지 않는다.**
+- **묶음(Phase 5.145)**: 한 틱에서 같은 종목의 시세·1분봉·보유 알림은 ``bundle_alerts``로 AlertEvent 1행·텔레그램 1통에 묶는다.
+  1분봉 추세 상태가 없는 종목(재시작·신규)의 첫 평가는 오늘 봉을 조용히 리플레이해 알림이 쏟아지지 않는다.
 - 텔레그램은 백그라운드 태스크로 보낸다(타임아웃 5초) — 틱을 막지 않는다.
 """
 
@@ -38,6 +40,7 @@ from ..models import AlertEvent, WatchItem
 from ..notify.telegram import send_telegram
 from ..quant.watch_alerts import (
     bar_status,
+    bundle_alerts,
     change_5m_pct,
     evaluate,
     evaluate_bars,
@@ -188,6 +191,19 @@ def _parse_cached_at(payload: dict) -> dt.datetime | None:
     return t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
 
 
+def _bundle_rows(now: dt.datetime, raw: list[tuple[str, str, dict]]) -> list[tuple[AlertEvent, bool]]:
+    """(code, name, alert) 목록을 종목별로 묶어 (AlertEvent, 머리글 형식 여부) 목록으로. 종목 순서는 처음 나온 순."""
+    by_code: dict[str, tuple[str, list[dict]]] = {}
+    for code, name, a in raw:
+        by_code.setdefault(code, (name, []))[1].append(a)
+    out: list[tuple[AlertEvent, bool]] = []
+    for code, (name, als) in by_code.items():
+        b = bundle_alerts(name, als)
+        if b is not None:
+            out.append((_event_row(now, code, name, b), bool(b.get("headline"))))
+    return out
+
+
 def _event_row(now: dt.datetime, code: str, name: str, a: dict) -> AlertEvent:
     return AlertEvent(
         ts=now, code=code, name=name, kind=a["kind"], message=a["message"],
@@ -195,14 +211,14 @@ def _event_row(now: dt.datetime, code: str, name: str, a: dict) -> AlertEvent:
     )
 
 
-async def _run_bars(items: list[WatchItem], now: dt.datetime, bars_source: Callable) -> list[AlertEvent]:
-    """1분봉 알림 — 틱당 최대 BARS_PER_TICK종목, 실호출이 오래된 종목부터(없으면 먼저). 종목별 오류는 그 종목만 건너뛴다."""
+async def _run_bars(items: list[WatchItem], now: dt.datetime, bars_source: Callable) -> list[tuple[str, str, dict]]:
+    """1분봉 알림(추세 전환·오늘 고가/저가, 묶음 전 원본 (code, name, alert)) — 틱당 최대 BARS_PER_TICK종목, 실호출이 오래된 종목부터(없으면 먼저). 종목별 오류는 그 종목만 건너뛴다."""
     eligible = [
         it for it in items
         if it.code not in _BAR_FETCHED or (now - _BAR_FETCHED[it.code]).total_seconds() >= BAR_MIN_GAP_SEC
     ]
     eligible.sort(key=lambda it: _BAR_FETCHED.get(it.code, _EPOCH))
-    rows: list[AlertEvent] = []
+    rows: list[tuple[str, str, dict]] = []
     for it in eligible[:BARS_PER_TICK]:
         try:
             payload = await bars_source(it.code)
@@ -224,13 +240,13 @@ async def _run_bars(items: list[WatchItem], now: dt.datetime, bars_source: Calla
         _STATES[it.code] = new_state
         info = bar_status(bars, now, as_of)
         if info:
-            _BARS_INFO[it.code] = {**info, "evaluated_at": now}
+            _BARS_INFO[it.code] = {**info, "evaluated_at": now, "trend": new_state.get("trend_snap")}
         for a in alerts:
-            rows.append(_event_row(now, it.code, it.name, a))
+            rows.append((it.code, it.name, a))
     return rows
 
 
-async def _run_holdings(now: dt.datetime, client_factory: Callable) -> list[AlertEvent]:
+async def _run_holdings(now: dt.datetime, client_factory: Callable) -> list[tuple[str, str, dict]]:
     """보유 종목(kt00018, 읽기 전용)을 60초마다 읽어 수익률 단계 알림을 낸다. 오류 시 이전 캐시 유지."""
     global _HOLD_LAST_POLL
     if _HOLD_LAST_POLL is not None and (
@@ -246,12 +262,12 @@ async def _run_holdings(now: dt.datetime, client_factory: Callable) -> list[Aler
         return []
     _HOLDINGS["items"] = holdings
     _HOLDINGS["fetched_at"] = now
-    rows: list[AlertEvent] = []
+    rows: list[tuple[str, str, dict]] = []
     for h in holdings:
         alerts, st = evaluate_holding(_STATES.get(h["code"]), h, now)
         _STATES[h["code"]] = st
         for a in alerts:
-            rows.append(_event_row(now, h["code"], h["name"], a))
+            rows.append((h["code"], h["name"], a))
     return rows
 
 
@@ -275,7 +291,7 @@ async def run_watch_tick(
     ).scalars().all()[:MAX_WATCH_ITEMS]
     codes = [i.code for i in items]
     day = now.date()
-    new_rows: list[AlertEvent] = []
+    raw_alerts: list[tuple[str, str, dict]] = []  # 묶기 전 알림(종목별로 한 건으로 묶는다)
     ran, reason = bool(items), None if items else "no_items"
 
     # Phase 5.142 2단계 — 보유 직접 매매 종목은 관심 종목이 아니어도 같은 조회에 넣는다(조회 횟수 증가 없음, 20종목씩 나눔)
@@ -323,19 +339,21 @@ async def run_watch_tick(
             q = {**q, "change_5m": change_5m_pct(new_state["samples"][:-1], now, q["price"])}
             _QUOTES[it.code] = q
             for a in alerts:
-                new_rows.append(_event_row(now, it.code, it.name, a))
+                raw_alerts.append((it.code, it.name, a))
         _FETCHED_AT = now
 
     # 2단계 — 시세 실패와 무관하게 1분봉·보유를 각각 시도(서로 독립)
     if items:
-        new_rows += await _run_bars(items, now, bars_source)
-    new_rows += await _run_holdings(now, client_factory)
+        raw_alerts += await _run_bars(items, now, bars_source)
+    raw_alerts += await _run_holdings(now, client_factory)
 
+    bundled = _bundle_rows(now, raw_alerts)
+    new_rows = [r for r, _ in bundled]
     if new_rows:
         session.add_all(new_rows)
         await session.commit()
-        for r in new_rows:
-            _spawn_notify(send, telegram_text(r.kind, r.message, source="모니터"))
+        for r, headline in bundled:
+            _spawn_notify(send, telegram_text(r.kind, r.message, source="모니터", headline=headline))
 
     # Phase 5.142 2단계 — 직접 매매 청산 감시(스위치 꺼짐이면 아무것도 안 한다). 실패해도 모니터 틱은 계속된다.
     try:

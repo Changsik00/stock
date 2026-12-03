@@ -142,6 +142,12 @@ async def test_watchlist_has_bars_1m_field_backward_compatible(api):
     items = {i["code"]: i for i in (await api.get("/api/monitor/watchlist")).json()["items"]}
     assert items["T00001"]["bars_1m"]["bar_time"] == "10:00" and items["T00001"]["bars_1m"]["vol_ratio"] == 2.5
     assert items["T00002"]["bars_1m"] is None
+    assert items["T00001"]["trend"] is None and items["T00002"]["trend"] is None  # 요약이 없으면 null
+    snap = {"state": "up", "last_dir": "up", "p10": 0.55, "thr": 0.3, "vwap_gap_pct": 1.2,
+            "day_change_pct": 2.0, "bar_value_ratio": 1.3, "since": "13:29", "bar_time": "13:40"}
+    watch_monitor._BARS_INFO["T00001"]["trend"] = snap  # Phase 5.145 추세 요약
+    items = {i["code"]: i for i in (await api.get("/api/monitor/watchlist")).json()["items"]}
+    assert items["T00001"]["trend"] == snap
 
 
 async def test_delete_clears_bars_state(api):

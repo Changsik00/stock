@@ -130,29 +130,11 @@ def test_day_rollover_resets_last_price_so_no_cross():
     assert kinds(out[1]) == []  # 새 날 첫 관측
 
 
-# ---- 5분 급변 ----
+# ---- 5분 변화(화면용 열 — 알림은 더 내지 않는다: Phase 5.145) ----
 
-def test_fast_move_fires_at_1_5pct_in_window():
-    out, _ = run([(t(10, 0, 0), q(10000)), (t(10, 4, 50), q(10150))])  # +1.50%
-    assert fk(out[1]) == ["fast_move"]
-
-
-def test_fast_move_below_threshold():
-    out, _ = run([(t(10, 0, 0), q(10000)), (t(10, 4, 50), q(10149))])
-    assert fk(out[1]) == []
-
-
-def test_fast_move_window_edge_300s_included_301s_excluded():
-    # 정확히 300초 전 표본은 창 안, 301초 전은 밖(다음 표본이 기준이 된다)
-    out, _ = run([(t(10, 0, 0), q(10000)), (t(10, 5, 0), q(10150))])
-    assert fk(out[1]) == ["fast_move"]
-    out, _ = run([(t(10, 0, 0), q(10000)), (t(10, 5, 1), q(10150))])
-    assert fk(out[1]) == []  # 기준 표본이 창 밖이라 비교 대상 없음
-
-
-def test_fast_move_down_direction_message():
-    out, _ = run([(t(10, 0, 0), q(10000)), (t(10, 3), q(9850))])
-    assert fk(out[1]) == ["fast_move"] and "하락" in out[1][0]["message"]
+def test_fast_move_is_retired_no_alert_even_on_big_5m_move():
+    out, _ = run([(t(10, 0, 0), q(10000)), (t(10, 4, 50), q(10300))])  # 5분 +3%: 급등 단계(전일 대비)는 별개
+    assert "fast_move" not in fk(out[1])
 
 
 def test_change_5m_pct_helper():

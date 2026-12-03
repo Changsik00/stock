@@ -87,6 +87,7 @@ def _item_view(it: WatchItem, q: dict | None, stale: bool, bars: dict | None = N
         "quote_time": _quote_time(q.get("cntr_tm")),
         "stale": stale or not q,
         "bars_1m": _bars_view(bars),  # 2단계 추가 필드 — 없으면 null
+        "trend": (bars or {}).get("trend"),  # Phase 5.145: 오늘 기준 추세 요약(판정 전이면 null)
     }
 
 

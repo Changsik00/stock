@@ -13,7 +13,7 @@ from app.collectors import watch_monitor
 from app.db import async_session_factory, engine
 from app.models import AlertEvent, Stock, WatchItem
 from tests.test_watch_monitor_collector import FakeKiwoom, Sent, quote
-from tests.test_watch_stage2_alerts import calm, mk_bars
+from tests.test_watch_stage2_alerts import mk_bars
 from tests.watch_helpers import HOLIDAY, SAT, WED, at, reset_tables
 
 CODES = [f"T{i:05d}" for i in range(1, 21)]
@@ -159,39 +159,87 @@ async def test_error_code_waits_gap_before_retry():
     assert len(bars.calls) == 2
 
 
-# ---------------------------------------------------------------- 1분봉 알림 저장
+# ---------------------------------------------------------------- 추세 알림 저장 (Phase 5.145)
 
-async def test_bar_alert_persisted_sent_and_not_repeated():
+def up_bars(n, date=TD):
+    """09:00부터 20봉 보합 뒤 0.4%/분 상승 — 09:21 봉(인덱스 21)에서 상승 전환이 확정된다."""
+    c = [100000.0] * 20
+    for _ in range(max(0, n - 20)):
+        c.append(c[-1] * 1.004)
+    return mk_bars([1000] * n, closes=c[:n], date=date)
+
+
+async def test_trend_alert_persisted_sent_once_and_replay_is_silent_after_restart():
     await add_items(CODES[:1])
-    spike = mk_bars(calm(20) + [3000])
-    bars = FakeBars({CODES[0]: spike})
-    fake = FakeKiwoom([[quote(CODES[0])]] * 10)
-    r, sent, _, _ = await tick(at(WED, 9, 21, 5), fake, bars)
+    fake = FakeKiwoom([[quote(CODES[0])]] * 40)
+    # 09:21:05 — 완성 봉 09:00~09:20(21봉, 상승 1봉째). 첫 평가는 조용한 리플레이
+    await tick(at(WED, 9, 21, 5), fake, FakeBars({CODES[0]: up_bars(21)}))
+    assert await rows() == []
+    # 09:22:05 — 09:21 봉이 완성되며 상승 확정
+    r, sent, _, _ = await tick(at(WED, 9, 22, 5), fake, FakeBars({CODES[0]: up_bars(22)}))
     rs = await rows()
-    assert [x.kind for x in rs] == ["volume_spike"] and rs[0].code == CODES[0]
-    assert sent.texts and "거래량 급증" in sent.texts[0]
+    assert [x.kind for x in rs] == ["trend_up"] and rs[0].code == CODES[0]
+    assert rs[0].message.split("\n")[0] == "🚀 테스트01 · 상승 전환 09:21"
+    assert len(sent.texts) == 1 and sent.texts[0].split("\n")[0] == "🚀 테스트01 · 상승 전환 09:21 · 모니터"
     info = watch_monitor.get_bars_info()[CODES[0]]
-    assert info["bar_time"] == "09:20" and info["n_bars"] == 21 and info["vol_ratio"] > 10
-    # 1분 뒤 같은 데이터(캐시) -> 재알림 없음
-    await tick(at(WED, 9, 22, 10), fake, bars)
+    assert info["trend"]["state"] == "up" and info["trend"]["last_dir"] == "up" and info["trend"]["since"] == "09:21"
+    # 같은 데이터로 한 번 더 — 재알림 없음
+    await tick(at(WED, 9, 23, 10), fake, FakeBars({CODES[0]: up_bars(22)}))
+    assert len(await rows()) == 1
+    # 재시작: 메모리를 비우고 더 진행된 봉으로 평가 — AlertEvent로 방향 복원 + 리플레이는 조용, 폭주 없음
+    watch_monitor.reset_memory()
+    r, sent, _, _ = await tick(at(WED, 9, 35, 5), FakeKiwoom([[quote(CODES[0])]] * 3), FakeBars({CODES[0]: up_bars(35)}))
+    assert len(await rows()) == 1 and sent.texts == []
+
+
+async def test_watchlist_trend_snapshot_exposed_via_bars_info():
+    await add_items(CODES[:2])
+    bars = FakeBars({CODES[0]: up_bars(30), CODES[1]: up_bars(10)})  # 둘째는 13봉 미만 — 요약 없음
+    await tick(at(WED, 9, 31, 5), FakeKiwoom([[quote(c) for c in CODES[:2]]]), bars)
+    info = watch_monitor.get_bars_info()
+    assert info[CODES[0]]["trend"]["state"] == "up" and info[CODES[0]]["trend"]["bar_time"] == "09:29"
+    assert info[CODES[1]]["trend"] is None
+
+
+async def test_bar_and_quote_alerts_same_code_same_tick_bundle_into_one_row():
+    """시세 알림(급등)과 1분봉 추세 알림이 같은 틱에 나면 한 행·한 통."""
+    await add_items(CODES[:1])
+    bars = FakeBars({CODES[0]: up_bars(21)})
+    await tick(at(WED, 9, 21, 5), FakeKiwoom([[quote(CODES[0])]] * 5), bars)  # 리플레이 + 시세 기준점
+    bars = FakeBars({CODES[0]: up_bars(22)})
+    r, sent, _, _ = await tick(at(WED, 9, 22, 5), FakeKiwoom([[quote(CODES[0], price=10400.0, flu=4.0)]]), bars)
+    rs = await rows()
+    assert len(rs) == 1 and len(sent.texts) == 1
+    assert rs[0].kind == "trend_up"  # 우선순위: 추세 전환 > 급등
+    d = json.loads(rs[0].detail)
+    assert [i["kind"] for i in d["items"]] == ["trend_up", "surge"]
+    lines = sent.texts[0].split("\n")
+    assert lines[0] == "🚀 테스트01 · 상승 전환 09:21 & 급등 · 모니터" and any(l.startswith("🔥 ") for l in lines)
+
+
+async def test_bundle_rebuild_after_restart_keeps_every_item_once_per_day():
+    await add_items(CODES[:1])
+    await tick(at(WED, 9, 21, 5), FakeKiwoom([[quote(CODES[0])]] * 5), FakeBars({CODES[0]: up_bars(21)}))
+    await tick(at(WED, 9, 22, 5), FakeKiwoom([[quote(CODES[0], price=10400.0, flu=4.0)]]), FakeBars({CODES[0]: up_bars(22)}))
+    assert len(await rows()) == 1
+    watch_monitor.reset_memory()
+    # 재시작 뒤 급등 3% 단계는 묶음 행의 항목 플래그로 복원되어 다시 알리지 않는다(10분 쿨다운도 지난 시각)
+    await tick(at(WED, 9, 40, 5), FakeKiwoom([[quote(CODES[0], price=10450.0, flu=4.5)]]), FakeBars({CODES[0]: up_bars(40)}))
     assert len(await rows()) == 1
 
 
-async def test_before_21_bars_nothing_and_stale_bars_ignored():
+async def test_yesterday_bars_ignored_in_collector():
+    await add_items(CODES[:1])
+    await tick(at(WED, 9, 40, 5), FakeKiwoom([[quote(CODES[0])]]), FakeBars({CODES[0]: up_bars(35, date="20261201")}))
+    assert await rows() == [] and CODES[0] not in watch_monitor.get_bars_info()
+
+
+async def test_before_13_bars_nothing_and_stale_bars_ignored():
     await add_items(CODES[:2])
-    bars = FakeBars({CODES[0]: mk_bars(calm(19) + [3000]), CODES[1]: mk_bars(calm(20) + [3000], date="20261201")})
-    await tick(at(WED, 9, 20, 5), FakeKiwoom([[quote(c) for c in CODES[:2]]]), bars)
+    bars = FakeBars({CODES[0]: up_bars(12), CODES[1]: up_bars(35, date="20261201")})
+    await tick(at(WED, 9, 12, 5), FakeKiwoom([[quote(c) for c in CODES[:2]]]), bars)
     assert await rows() == []
     assert CODES[1] not in watch_monitor.get_bars_info()  # 어제 봉은 상태로도 노출하지 않는다
-
-
-async def test_restart_does_not_refire_bar_alert_within_cooldown():
-    await add_items(CODES[:1])
-    bars = FakeBars({CODES[0]: mk_bars(calm(20) + [3000])})
-    await tick(at(WED, 9, 21, 5), FakeKiwoom([[quote(CODES[0])]]), bars)
-    watch_monitor.reset_memory()  # 프로세스 재시작
-    await tick(at(WED, 9, 21, 50), FakeKiwoom([[quote(CODES[0])]]), bars)
-    assert len(await rows()) == 1
 
 
 # ---------------------------------------------------------------- 보유 종목
