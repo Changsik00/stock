@@ -47,7 +47,7 @@ function qtyLabel(state) {
   if (t.qty) return `${t.qty}주`
   const cap = t.max_order_notional || 50000
   const budget = t.total_budget || cap
-  const limit = Math.min(cap, budget)
+  const limit = Math.min(cap, budget, t.order_amount_effective || budget)
   const ref = Number(state?.reference_price)
   const est = ref > 0 ? Math.floor(limit / ref) : null
   const limitText = `${Math.round(limit / 10000)}만원 한도`

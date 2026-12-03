@@ -664,7 +664,7 @@ export default function ManualBuyBox({ state, onBuy, buyBusy, buyNotice }) {
 
   const ref = state?.reference_price
   // Phase 5.122 — 수량 고정(1주) 폐지: 한도 내 최대 수량. 예상 수량은 기준가 기준 추정치일 뿐이다.
-  const limit = Math.min(target?.max_order_notional || 50000, target?.total_budget || 50000)
+  const limit = Math.min(target?.max_order_notional || 50000, target?.total_budget || 50000, target?.order_amount_effective || Infinity)
   const limitText = `${Math.round(limit / 10000)}만원 한도`
   const estQty = ref > 0 ? Math.floor(limit / ref) : null
   const qtyNote =

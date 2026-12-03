@@ -718,6 +718,20 @@ export async function toggleAutoTrade(enabled) {
   return postJson('/api/auto-trade/toggle', { enabled })
 }
 
+// PUT /api/auto-trade/order-amount { amount: 10000~1000000 | null } -> 갱신된 state + applies:"next_entry".
+// null이면 기본값(100만원)으로 되돌린다. 범위 밖이면 400(detail 한국어 메시지). 다음 진입부터 적용된다.
+export async function setAutoTradeOrderAmount(amount) {
+  const res = await fetch('/api/auto-trade/order-amount', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ amount }),
+  })
+  const text = await res.text()
+  const parsed = text ? JSON.parse(text) : null
+  if (!res.ok) throw apiError(res.status, parsed)
+  return parsed
+}
+
 // GET /api/auto-trade/log?limit=N(기본 30)&offset=N(기본 0)&date=YYYY-MM-DD(생략 시
 // 전체)&trades_only=true|false(기본 true) -> { rows: [{id, ts, event_type, code,
 // price, reason, signal_snapshot, order_response}, ...], total } — ts 내림차순

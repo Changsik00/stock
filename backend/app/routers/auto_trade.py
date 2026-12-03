@@ -34,6 +34,7 @@ from ..collectors import auto_trader as auto_trader_mod
 from ..collectors import intraday_snapshot
 from ..collectors.auto_trader import (
     AUTO_TRADE_TOTAL_BUDGET_KRW,
+    ORDER_AMOUNT_MIN_KRW,
     STATE_ID,
     TARGET_CODE,
     TARGET_QTY,
@@ -45,6 +46,7 @@ from ..collectors.auto_trader import (
     _execute_sell,
     _log,
     _position_lock,
+    effective_order_amount,
 )
 from ..db import get_session
 from ..market_hours import KST
@@ -75,6 +77,12 @@ class ExitRuleIn(BaseModel):
     kind: str
     value: float
     activate_pct: float | None = None
+
+
+class OrderAmountBody(BaseModel):
+    """Phase 5.142 — 1회 매수 금액(원). null이면 기본값(누적 예산 전액)으로 되돌린다."""
+
+    amount: int | None = None
 
 
 class ManualBuyBody(BaseModel):
@@ -358,6 +366,11 @@ def _serialize_state(
             "qty": row.entry_qty if held else None,
             "max_order_notional": MAX_ORDER_NOTIONAL_KRW,
             "total_budget": AUTO_TRADE_TOTAL_BUDGET_KRW,
+            # Phase 5.142 — 화면에서 정하는 1회 매수 금액(None=기본 = 누적 예산 전액).
+            "order_amount": getattr(row, "order_amount_krw", None),
+            "order_amount_effective": effective_order_amount(getattr(row, "order_amount_krw", None)),
+            "order_amount_min": ORDER_AMOUNT_MIN_KRW,
+            "order_amount_max": AUTO_TRADE_TOTAL_BUDGET_KRW,
             "db_code": row.code,
         },
         # Phase 5.118 — 진입 방식('manual'|'auto'|None=포지션 없음)과 수동 진입의 사용자 청산 조건.
@@ -437,6 +450,39 @@ async def toggle_auto_trade(body: AutoTradeToggle, session: AsyncSession = Depen
     await session.commit()
     await session.refresh(row)
     return _serialize_state(row, current_price=None)
+
+
+@router.put("/order-amount")
+async def set_order_amount(body: OrderAmountBody, session: AsyncSession = Depends(get_session)) -> dict:
+    """Phase 5.142 — 자동매매(0167A0) 1회 매수 금액 설정. 범위 [10,000, 1,000,000]원, null=기본값 복귀.
+    킬스위치·status·포지션 필드는 건드리지 않고, 보유 중에도 허용한다(다음 진입부터 적용).
+    변경 내역은 `settings_change` 로그로 남긴다."""
+    amount = body.amount
+    if amount is not None and not (ORDER_AMOUNT_MIN_KRW <= amount <= AUTO_TRADE_TOTAL_BUDGET_KRW):
+        raise HTTPException(
+            status_code=400,
+            detail=f"1회 매수 금액은 {ORDER_AMOUNT_MIN_KRW:,}원 이상 {AUTO_TRADE_TOTAL_BUDGET_KRW:,}원 이하여야 합니다.",
+        )
+    row = await _get_or_create_state(session)
+    old = row.order_amount_krw
+
+    def _fmt(v: int | None) -> str:
+        return f"{AUTO_TRADE_TOTAL_BUDGET_KRW:,}원(기본)" if v is None else f"{v:,}원"
+
+    row.order_amount_krw = amount
+    await _log(
+        session,
+        event_type="settings_change",
+        code=row.code or TARGET_CODE,
+        price=None,
+        reason=f"1회 매수 금액 변경: {_fmt(old)} → {_fmt(amount)}",
+    )
+    await session.commit()
+    await session.refresh(row)
+    out = _serialize_state(row, current_price=None)
+    out["order_amount"] = row.order_amount_krw
+    out["applies"] = "next_entry"
+    return out
 
 
 @router.post("/manual-buy")
@@ -530,11 +576,12 @@ async def manual_buy_auto_trade(
                     orderable_cash = await client.get_orderable_cash()
                 except Exception as e:  # noqa: BLE001 - 주문가능금액을 모르면 보류(보수적)
                     block_note = f"주문가능금액 조회 실패({e})"
+                order_amount = effective_order_amount(getattr(state, "order_amount_krw", None))  # Phase 5.142
                 order_qty = compute_order_qty(
-                    order_price, MAX_ORDER_NOTIONAL_KRW, AUTO_TRADE_TOTAL_BUDGET_KRW, orderable_cash
+                    order_price, MAX_ORDER_NOTIONAL_KRW, order_amount, orderable_cash
                 )
                 if order_qty >= 1 and not check_entry_budget(
-                    state.status, order_qty * order_price, AUTO_TRADE_TOTAL_BUDGET_KRW, MAX_ORDER_NOTIONAL_KRW
+                    state.status, order_qty * order_price, order_amount, MAX_ORDER_NOTIONAL_KRW
                 ):
                     block_note = f"예산 가드 실패(status={state.status})"
                     order_qty = 0
@@ -557,7 +604,7 @@ async def manual_buy_auto_trade(
         if order_qty < 1:
             detail = (
                 f"주문 수량 0주 — 지정가 {order_price}원, 한도(주문캡 {MAX_ORDER_NOTIONAL_KRW}, "
-                f"누적예산 {AUTO_TRADE_TOTAL_BUDGET_KRW}), 주문가능금액 {orderable_cash}원"
+                f"1회 매수 금액 {effective_order_amount(getattr(state, 'order_amount_krw', None))}), 주문가능금액 {orderable_cash}원"
                 + (f" / {block_note}" if block_note else "")
             )
             await _log(

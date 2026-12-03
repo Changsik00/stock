@@ -8,6 +8,7 @@ import {
   getTradeCandidates,
   manualBuyAutoTrade,
   manualSellAutoTrade,
+  setAutoTradeOrderAmount,
   syncAutoTradeState,
   toggleAutoTrade,
   updateManualExitRules,
@@ -18,6 +19,101 @@ import { applyDevMock } from '../devMock'
 import { holdingOf, kstDateStr } from '../tradeView'
 
 const numFmt = new Intl.NumberFormat('ko-KR')
+
+// 원 -> "50만원" (만원 단위로 떨어지지 않으면 원 단위 그대로)
+const manwon = (v) => (v % 10000 === 0 ? `${numFmt.format(v / 10000)}만원` : `${numFmt.format(v)}원`)
+
+const AMOUNT_PRESETS = [100000, 300000, 500000, 1000000]
+
+// 1회 매수 금액 설정(Phase 5.142) — 자동 진입·수동 매수 모두 이 한도로 수량을 정한다. 보유 중에도 바꿀 수
+// 있으며 다음 진입부터 적용된다. 저장 전 확인창을 거치고, 서버 400 메시지는 그대로 보여준다.
+function OrderAmountPanel({ state, onSaved }) {
+  const t = state?.target
+  const effective = t?.order_amount_effective
+  const min = t?.order_amount_min ?? 10000
+  const max = t?.order_amount_max ?? 1000000
+  const [draft, setDraft] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(null)
+  const [notice, setNotice] = useState(null)
+  if (!t || effective == null) return null
+
+  const ref = Number(state?.reference_price)
+  const price = ref > 0 ? ref : null
+  const qtyText = price ? `예상 약 ${numFmt.format(Math.floor(effective / price))}주 · 기준가 ${numFmt.format(price)}원 기준.` : ''
+  const parsed = draft === '' ? null : Number(draft)
+  const valid = parsed != null && Number.isInteger(parsed) && parsed >= min && parsed <= max
+
+  const save = async (amount) => {
+    const label = amount == null ? `기본값(${numFmt.format(max)}원)` : `${numFmt.format(amount)}원`
+    if (!window.confirm(`다음 매수부터 ${label} 한도로 삽니다. 계속할까요?`)) return
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      await setAutoTradeOrderAmount(amount)
+      setDraft('')
+      setNotice(`저장했습니다. 다음 매수부터 ${label} 한도가 적용됩니다.`)
+      await onSaved?.()
+    } catch (e) {
+      setError(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="at-block at-amount">
+      <div className="at-k">1회 매수 금액</div>
+      <div className="at-amount-now">
+        {manwon(effective)}
+        {t.order_amount == null && <span className="at-sub-inline"> 기본값</span>}
+      </div>
+      <div className="at-sub">
+        {qtyText.trim() || '기준가를 불러오지 못해 예상 수량은 표시하지 않습니다.'} 최종 수량은 주문 시점의 매도1호가와 주문가능금액으로 정해집니다.
+      </div>
+      <div className="at-amount-presets">
+        {AMOUNT_PRESETS.filter((v) => v >= min && v <= max).map((v) => (
+          <button key={v} type="button" className="btn btn-secondary btn-sm" disabled={busy || v === effective} onClick={() => save(v)}>
+            {manwon(v)}
+          </button>
+        ))}
+        <button type="button" className="btn btn-ghost btn-sm" disabled={busy || t.order_amount == null} onClick={() => save(null)}>
+          기본값
+        </button>
+      </div>
+      <form
+        className="at-add at-amount-form"
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (valid) save(parsed)
+        }}
+      >
+        <input
+          className="er-input"
+          type="number"
+          inputMode="numeric"
+          min={min}
+          max={max}
+          step={10000}
+          placeholder={`직접 입력(원, ${numFmt.format(min)}~${numFmt.format(max)})`}
+          aria-label="1회 매수 금액(원)"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          disabled={busy}
+        />
+        <button type="submit" className="btn btn-primary btn-sm" disabled={busy || !valid}>
+          저장
+        </button>
+      </form>
+      {draft !== '' && !valid && (
+        <div className="at-sub at-warn-text">{numFmt.format(min)}원 이상 {numFmt.format(max)}원 이하의 정수로 입력합니다.</div>
+      )}
+      {error && <div className="at-sub at-warn-text" role="alert">저장 실패: {error}</div>}
+      {notice && <div className="at-sub at-notice" role="status">{notice}</div>}
+    </div>
+  )
+}
 
 function rateClass(rate) {
   if (rate === null || rate === undefined) return ''
@@ -76,7 +172,9 @@ const EVENT_TYPE_LABEL = {
 // 고정 텍스트로 서술한다(house rule §5).
 // 수량 표기 — 보유 중이면 실제 수량, 대기 중이면 한도 안내(수량은 주문 시점 호가·주문가능금액으로 결정).
 const qtyRuleText = (target) =>
-  target.qty ? `${target.qty}주 보유` : `최대 ${Math.round((target.max_order_notional || 50000) / 10000)}만원 한도 내 최대 수량`
+  target.qty
+    ? `${target.qty}주 보유`
+    : `1회 매수 ${manwon(target.order_amount_effective ?? target.max_order_notional ?? 50000)} 한도 내 최대 수량`
 
 const buildStrategyRules = (target) => [
   {
@@ -622,6 +720,8 @@ export default function AutoTradePage() {
         <WaitingCard state={state} onBuy={handleManualBuy} buyBusy={manualBuyBusy} buyNotice={manualBuyNotice} />
       )}
       {holding && manualBuyNotice && <div className="at-sub at-notice" role="status">{manualBuyNotice}</div>}
+
+      {state && <OrderAmountPanel state={state} onSaved={loadState} />}
 
       <TodayLine rows={todayRows} loading={todayLoading} error={todayError} qty={qty} />
 

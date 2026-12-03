@@ -216,6 +216,19 @@ logger = logging.getLogger(__name__)
 # MAX_ORDER_NOTIONAL_KRW 중 더 작은 쪽이 사실상의 상한이 된다.
 AUTO_TRADE_TOTAL_BUDGET_KRW = 1_000_000  # Phase 5.122: 25,000 -> 50,000(1주 고정 폐지) / Phase 5.138(2026-12-01 사용자 요청): 50,000 -> 1,000,000
 
+# Phase 5.142 — 사용자가 화면에서 정하는 1회 매수 금액의 하한. 상한은 AUTO_TRADE_TOTAL_BUDGET_KRW(=주문 캡).
+ORDER_AMOUNT_MIN_KRW = 10_000
+
+
+def effective_order_amount(setting: int | None) -> int:
+    """설정값(`AutoTradeState.order_amount_krw`)을 실제 1회 매수 한도로 바꾼다.
+    None이면 기존 동작(AUTO_TRADE_TOTAL_BUDGET_KRW), 아니면 [하한, 상한]으로 보정한다.
+    주문 캡(MAX_ORDER_NOTIONAL_KRW)은 compute_order_qty가 따로 적용하므로 이 값이 더 커져도 캡을 넘지 않는다."""
+    if setting is None:
+        return AUTO_TRADE_TOTAL_BUDGET_KRW
+    return max(ORDER_AMOUNT_MIN_KRW, min(int(setting), AUTO_TRADE_TOTAL_BUDGET_KRW))
+
+
 # 2026-08-21(PLAN.md §5.73, 사용자 지적 — "정보가 장황하기만 하지 유의미한
 # 정보를 제공한다고 생각하지는 않아") — 매매일지(`GET /api/auto-trade/log`)
 # 기본 보기에서 "실제로 주문이 체결된" 이벤트만 남기고 나머지(진입 시도가
@@ -939,11 +952,12 @@ async def _handle_idle(
                 orderable_cash = await client.get_orderable_cash()
             except Exception as e:  # noqa: BLE001 - 주문가능금액을 모르면 진입 보류(보수적)
                 block_note = f"주문가능금액 조회 실패({e})"
+            order_amount = effective_order_amount(getattr(state, "order_amount_krw", None))  # Phase 5.142
             order_qty = compute_order_qty(
-                order_price, MAX_ORDER_NOTIONAL_KRW, AUTO_TRADE_TOTAL_BUDGET_KRW, orderable_cash
+                order_price, MAX_ORDER_NOTIONAL_KRW, order_amount, orderable_cash
             )
             if order_qty >= 1 and not check_entry_budget(
-                state.status, order_qty * order_price, AUTO_TRADE_TOTAL_BUDGET_KRW, MAX_ORDER_NOTIONAL_KRW
+                state.status, order_qty * order_price, order_amount, MAX_ORDER_NOTIONAL_KRW
             ):
                 block_note = f"예산 가드 실패(status={state.status})"
                 order_qty = 0
@@ -974,7 +988,7 @@ async def _handle_idle(
             price=order_price,
             reason=(
                 f"{decision['reason']} — 그러나 주문 수량 0주라 진입 보류: 지정가 {order_price}원, "
-                f"한도(주문캡 {MAX_ORDER_NOTIONAL_KRW}, 누적예산 {AUTO_TRADE_TOTAL_BUDGET_KRW}), "
+                f"한도(주문캡 {MAX_ORDER_NOTIONAL_KRW}, 1회 매수 금액 {effective_order_amount(getattr(state, 'order_amount_krw', None))}), "
                 f"주문가능금액 {orderable_cash}원" + (f" / {block_note}" if block_note else "")
             ),
             signal_snapshot=signal_snapshot,

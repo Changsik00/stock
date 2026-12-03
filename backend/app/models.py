@@ -802,6 +802,8 @@ class AutoTradeState(Base):
     # 무관하게 조기 청산한다. idle로 돌아갈 때(손절/청산/강제청산 전부) 다른
     # entry_* 필드와 함께 None으로 리셋된다.
     entry_foreign_flow_sign: Mapped[str | None] = mapped_column(String(10))
+    # Phase 5.142 — 1회 매수 금액(원). NULL이면 기본값(AUTO_TRADE_TOTAL_BUDGET_KRW) 사용.
+    order_amount_krw: Mapped[int | None] = mapped_column(Integer)
     # Phase 5.118 — 수동 매수 진입 포지션의 청산 조건. entry_source가 None/'auto'면 엔진
     # 고정 규칙(기존 경로 그대로), 'manual'이면 manual_exit_rules(JSON 텍스트:
     # {"rules":[...], "original":[...], "modified_at": ISO|null})로 청산 판정한다.
