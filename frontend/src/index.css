@@ -2825,6 +2825,7 @@ button.fa-row:hover { background: var(--chip-bg); }
 .mon-row-head .mon-cell:first-child, .mon-row-head .mon-cell:nth-child(8) { text-align: left; }
 .mon-cell { min-width: 0; text-align: right; }
 .mon-cell.mon-name, .mon-cell.mon-targets { text-align: left; }
+.mon-order { margin-top: var(--sp-1); white-space: nowrap; }
 .mon-price { font-weight: 700; font-size: var(--fs-title); letter-spacing: -0.01em; }
 .mon-name-btn {
   display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
@@ -2904,4 +2905,34 @@ button.fa-row:hover { background: var(--chip-bg); }
   .mon-search { width: 100%; }
   .mon-tools { width: 100%; }
   .mon-notify { min-height: 44px; }
+}
+
+/* ② 직접 매매(Phase 5.142 2단계) — 기존 .at-* 토큰·버튼 시스템 재사용. 방향색은 가격·손익에만. */
+.at-section-title { margin: 0; }
+.dt-card { gap: var(--sp-2); }
+.dt-limits { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-4); font-size: var(--fs-body); font-variant-numeric: tabular-nums; }
+.dt-limits b { font-weight: 700; }
+.dt-form { display: flex; flex-direction: column; gap: var(--sp-2); }
+.dt-select { flex: 1 1 200px; min-width: 0; }
+.dt-num { flex: 1 1 120px; min-width: 0; max-width: 220px; }
+.dt-quote { font-size: var(--fs-body); font-weight: 600; font-variant-numeric: tabular-nums; display: inline-flex; align-items: baseline; gap: var(--sp-2); }
+.dt-na { color: var(--text-secondary); }
+.dt-skel { height: 64px; }
+.dt-warnline { margin: 0; font-weight: 700; color: var(--warn-text); }
+.dt-confirm { display: flex; flex-direction: column; gap: var(--sp-2); }
+.dt-pv { margin: 0; display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.dt-pv-row { display: grid; grid-template-columns: 8em minmax(0, 1fr); gap: var(--sp-2); padding: var(--sp-1) var(--sp-3); border-top: 1px solid var(--border); font-size: var(--fs-body); font-variant-numeric: tabular-nums; }
+.dt-pv-row:first-child { border-top: 0; }
+.dt-pv-row dt { color: var(--text-secondary); font-size: var(--fs-label); padding-top: 2px; }
+.dt-pv-row dd { margin: 0; overflow-wrap: anywhere; }
+.dt-pv-row dd.up { color: var(--up); }
+.dt-pv-row dd.down { color: var(--down); }
+.dt-pos-list, .dt-closed-list { list-style: none; margin: var(--sp-1) 0 0; padding: 0; }
+.dt-pos { padding: var(--sp-3); border: 1px solid var(--border); border-radius: 10px; margin-top: var(--sp-2); min-width: 0; }
+.dt-pos-name { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); font-size: var(--fs-body); }
+.dt-pos-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: var(--sp-2) var(--sp-3); margin-top: var(--sp-2); }
+.dt-pos-edit { margin-top: var(--sp-2); border-top: 1px solid var(--border); padding-top: var(--sp-2); }
+.dt-closed { margin-top: var(--sp-2); }
+@media (max-width: 640px) {
+  .dt-pv-row { grid-template-columns: 1fr; gap: 0; }
 }

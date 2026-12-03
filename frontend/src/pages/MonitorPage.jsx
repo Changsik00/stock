@@ -4,9 +4,11 @@ import { addMonitorWatch, deleteMonitorWatch, markMonitorAlertsRead, patchMonito
 import Modal from '../components/Modal'
 import StockDetailModal from '../components/StockDetailModal'
 import StockSearch from '../components/StockSearch'
+import { PRESELECT_KEY } from '../components/DirectTradePanel'
 import { useMonitorAlerts, useMonitorHoldings, useMonitorWatchlist } from '../queries'
 
-// 모니터 탭(PLAN.md Phase 5.141 1~2단계) — 관심 종목 시세(서버 10초 루프) + 1분봉 상태 + 보유 종목 + 알림함. 주문 기능 없음.
+// 모니터 탭(PLAN.md Phase 5.141 1~2단계) — 관심 종목 시세(서버 10초 루프) + 1분봉 상태 + 보유 종목 + 알림함. 이 탭에서는 주문하지 않는다
+// (종목 줄의 '매매 탭에서 주문'은 매매 탭으로 이동만 한다, Phase 5.142).
 // 알림 판정은 서버가 한다(quant/watch_alerts.py). 이 화면은 표시·편집·브라우저 알림만 맡는다.
 
 const NOTIFY_KEY = 'monitor.notify'
@@ -31,6 +33,10 @@ const KIND = {
   ma_dead: { label: '데드크로스 1분', dir: 'down' },
   holding_profit: { label: '보유 수익률', dir: 'up' },
   holding_loss: { label: '보유 수익률', dir: 'down' },
+  // 직접 매매(Phase 5.142 2단계) — 주문 결과 알림. 방향색 없이 중립(체결 방향이 아니라 처리 결과를 알린다).
+  direct_buy: { label: '직접 매수' },
+  direct_sell: { label: '직접 매도' },
+  direct_fail: { label: '직접 매매 확인 필요' },
 }
 
 function kstTime(iso) {
@@ -98,7 +104,7 @@ function TargetInput({ label, value, onSave }) {
   )
 }
 
-function WatchRow({ item, onOpen, onPatch, onRemove }) {
+function WatchRow({ item, onOpen, onPatch, onRemove, onOrder }) {
   const noQuote = item.price == null
   return (
     <div className="mon-row" role="row">
@@ -107,6 +113,11 @@ function WatchRow({ item, onOpen, onPatch, onRemove }) {
           <span className="mon-name-text">{item.name}</span>
           <span className="mon-code">{item.code}</span>
         </button>
+        {item.code !== '0167A0' && (
+          <button type="button" className="btn btn-secondary btn-sm mon-order" onClick={() => onOrder(item)}>
+            매매 탭에서 주문
+          </button>
+        )}
       </div>
       <div className="mon-cell mon-price" role="cell" data-label="현재가">
         {noQuote ? <span className="mon-na">-</span> : priceFmt.format(item.price)}
@@ -230,7 +241,16 @@ function notifySupported() {
   return typeof window !== 'undefined' && 'Notification' in window
 }
 
-export default function MonitorPage() {
+export default function MonitorPage({ onNavigate }) {
+  // 주문은 매매 탭에서만 한다 — 종목 코드만 남기고 탭을 바꾼다(매매 탭이 한 번 읽고 지운다).
+  const onOrder = (item) => {
+    try {
+      window.localStorage.setItem(PRESELECT_KEY, item.code)
+    } catch {
+      /* 저장 불가 환경은 종목 선택 없이 이동 */
+    }
+    onNavigate?.('auto-trade')
+  }
   const qc = useQueryClient()
   const watchQ = useMonitorWatchlist()
   const alertsQ = useMonitorAlerts()
@@ -355,7 +375,7 @@ export default function MonitorPage() {
             <div className="mon-cell" role="columnheader" />
           </div>
           {watch.items.map((it) => (
-            <WatchRow key={it.code} item={it} onOpen={setStockModal} onPatch={onPatch} onRemove={onRemove} />
+            <WatchRow key={it.code} item={it} onOpen={setStockModal} onPatch={onPatch} onRemove={onRemove} onOrder={onOrder} />
           ))}
         </div>
       )}

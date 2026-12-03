@@ -1023,3 +1023,54 @@ class AlertEvent(Base):
     price: Mapped[float | None] = mapped_column(Numeric(18, 2))
     detail: Mapped[str | None] = mapped_column(Text)  # JSON 문자열
     read: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+
+
+class DirectTradeState(Base):
+    """직접 매매(모니터 종목) 스위치(Phase 5.142 2단계) — id=1 고정 단일 행. 자동매매 킬스위치와 별개이며
+    기본 꺼짐이다. 코드가 자동으로 켜지 않는다(사용자가 토글 엔드포인트로만 변경)."""
+
+    __tablename__ = "direct_trade_state"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    updated_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class DirectPosition(Base):
+    """직접 매매 종목별 포지션(Phase 5.142 2단계) — 자동매매 ``AutoTradeState``와 완전히 분리된 기록.
+
+    status: opening(매수 주문 진행 중) / open / closing(매도 주문 진행 중) / closed / failed(체결 0주).
+    ``avg_price``·``exit_price``는 지정가 주문가(실제 체결 평균이 아님), ``pnl``은 원 단위 추정(수수료·세금 미반영).
+    closing 동안 ``exit_at``은 매도 시작 시각이고, closed가 되면 완료 시각으로 갱신한다."""
+
+    __tablename__ = "direct_position"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    code: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    qty: Mapped[int] = mapped_column(Integer, nullable=False)
+    avg_price: Mapped[float] = mapped_column(Numeric(18, 2), nullable=False)
+    entry_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    entry_order_no: Mapped[str | None] = mapped_column(String(40))
+    rules: Mapped[str | None] = mapped_column(Text)  # JSON 문자열(정규화된 청산 조건 목록)
+    peak_price: Mapped[float | None] = mapped_column(Numeric(18, 2))
+    status: Mapped[str] = mapped_column(String(10), nullable=False, index=True)
+    exit_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    exit_price: Mapped[float | None] = mapped_column(Numeric(18, 2))
+    exit_reason: Mapped[str | None] = mapped_column(Text)
+    pnl: Mapped[float | None] = mapped_column(Numeric(18, 2))
+
+
+class DirectTradeLog(Base):
+    """직접 매매 감사 로그 — append-only. 자동매매 ``auto_trade_log``와 섞지 않는다(자동매매 성과 집계 보호)."""
+
+    __tablename__ = "direct_trade_log"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    ts: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now(), index=True)
+    code: Mapped[str] = mapped_column(String(20), nullable=False)
+    event_type: Mapped[str] = mapped_column(String(30), nullable=False)
+    qty: Mapped[int | None] = mapped_column(Integer)
+    price: Mapped[float | None] = mapped_column(Numeric(18, 2))
+    reason: Mapped[str | None] = mapped_column(Text)
+    order_response: Mapped[str | None] = mapped_column(Text)

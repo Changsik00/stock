@@ -880,3 +880,20 @@ export const deleteMonitorWatch = (code) =>
 export const fetchMonitorHoldings = () => getJson('/api/monitor/holdings')
 export const fetchMonitorAlerts = (limit = 50) => getJson(`/api/monitor/alerts?limit=${limit}`)
 export const markMonitorAlertsRead = (body) => monitorJson('POST', '/api/monitor/alerts/read', body)
+
+// ---- 직접 매매(Phase 5.142 2단계, 실주문) — 모니터 종목을 매매 탭에서 직접 매수/매도 ----
+export const fetchDirectState = () => getJson('/api/direct-trade/state')
+export const toggleDirectTrade = (enabled) => sendJson('POST', '/api/direct-trade/toggle', { enabled })
+// acknowledge=false면 주문 없이 미리보기({preview})만, true면 실제 주문한다.
+export const directBuy = (body) => sendJson('POST', '/api/direct-trade/buy', body)
+export const directSell = (positionId, acknowledge = false) =>
+  sendJson('POST', '/api/direct-trade/sell', { position_id: positionId, acknowledge })
+export const updateDirectRules = (positionId, rules, acknowledge = false) =>
+  sendJson('PUT', `/api/direct-trade/positions/${positionId}/rules`, { rules, acknowledge })
+export const analyzeDirectRules = (code, rules, { entryPrice, peak } = {}) =>
+  sendJson('POST', '/api/direct-trade/rules/analyze', {
+    code,
+    rules,
+    ...(entryPrice != null ? { entry_price: entryPrice } : {}),
+    ...(peak != null ? { peak } : {}),
+  })

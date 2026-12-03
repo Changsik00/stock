@@ -6,7 +6,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from .routers import admin, anomaly, auction_anomaly, auto_trade, basis, comovement, etf, etf_pair, flow_rank, foreign_momentum, groups, macro, markets, monitor, narratives, premarket, scalp, scorecard, stocks, trade_candidates
+from .routers import admin, anomaly, auction_anomaly, auto_trade, basis, comovement, direct_trade, etf, etf_pair, flow_rank, foreign_momentum, groups, macro, markets, monitor, narratives, premarket, scalp, scorecard, stocks, trade_candidates
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO)
@@ -72,6 +72,7 @@ app.include_router(anomaly.router)
 app.include_router(auction_anomaly.router)
 app.include_router(foreign_momentum.router)
 app.include_router(monitor.router)
+app.include_router(direct_trade.router)
 
 
 @app.get("/api/health")

@@ -32,6 +32,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..clients.kiwoom import KiwoomClient
+from . import direct_trader
 from ..freshness import KST, is_trading_day
 from ..models import AlertEvent, WatchItem
 from ..notify.telegram import send_telegram
@@ -57,6 +58,7 @@ HOLDINGS_POLL_TOLERANCE_SEC = 2  # 스케줄러 지터로 60초가 59.98초가 �
 
 # ---- 인메모리 상태 (이 프로세스 한정) ----
 _QUOTES: dict[str, dict] = {}  # code -> 시세 dict(+ change_5m)
+_EXTRA_QUOTES: dict[str, dict] = {}  # 관심 종목이 아닌 보유 직접 매매 종목 시세(Phase 5.142 2단계)
 _FETCHED_AT: dt.datetime | None = None  # 마지막 성공 시각
 _STATES: dict[str, dict] = {}
 _REBUILT_DAY: dt.date | None = None
@@ -80,6 +82,7 @@ def reset_memory() -> None:
     _HOLDINGS.update({"items": [], "fetched_at": None})
     _HOLD_LAST_POLL = None
     _QUOTES.clear()
+    _EXTRA_QUOTES.clear()
     _STATES.clear()
     _HL52.update({"day": None, "data": {}})
     _FETCHED_AT = None
@@ -88,6 +91,11 @@ def reset_memory() -> None:
 
 def get_cache() -> tuple[dict[str, dict], dt.datetime | None]:
     return _QUOTES, _FETCHED_AT
+
+
+def get_quote(code: str) -> dict | None:
+    """종목 시세 — 관심 종목 캐시, 없으면 보유 직접 매매 종목 캐시."""
+    return _QUOTES.get(code) or _EXTRA_QUOTES.get(code)
 
 
 def get_bars_info() -> dict[str, dict]:
@@ -269,14 +277,27 @@ async def run_watch_tick(
     new_rows: list[AlertEvent] = []
     ran, reason = bool(items), None if items else "no_items"
 
+    # Phase 5.142 2단계 — 보유 직접 매매 종목은 관심 종목이 아니어도 같은 조회에 넣는다(조회 횟수 증가 없음, 20종목씩 나눔)
+    extra_codes = [c for c in await direct_trader.open_position_codes(session) if c not in codes]
+    fetch_codes = codes + extra_codes
     quotes: list[dict] = []
-    if items:
+    if fetch_codes:
         try:
             async with client_factory() as client:
-                quotes = await client.get_watch_quotes(codes)
+                for i in range(0, len(fetch_codes), MAX_WATCH_ITEMS):
+                    quotes += await client.get_watch_quotes(fetch_codes[i : i + MAX_WATCH_ITEMS])
         except Exception as e:  # noqa: BLE001 - 인증·네트워크·TR 오류 모두 이번 틱의 시세만 건너뛴다
             logger.warning("watch-monitor: 시세 조회 실패, 이번 틱 건너뜀: %s", e)
-            ran, reason = False, "kiwoom_error"
+            quotes = []
+            if items:
+                ran, reason = False, "kiwoom_error"
+    fresh = {q["code"]: q for q in quotes}  # 이번 틱에 새로 받은 시세(청산 감시용)
+    for c in extra_codes:
+        if c in fresh:
+            _EXTRA_QUOTES[c] = fresh[c]
+    for c in list(_EXTRA_QUOTES):
+        if c not in extra_codes:
+            _EXTRA_QUOTES.pop(c, None)
 
     await _rebuild_if_needed(session, day)
 
@@ -314,4 +335,10 @@ async def run_watch_tick(
         await session.commit()
         for r in new_rows:
             _spawn_notify(send, f"[모니터] {r.message}")
+
+    # Phase 5.142 2단계 — 직접 매매 청산 감시(스위치 꺼짐이면 아무것도 안 한다). 실패해도 모니터 틱은 계속된다.
+    try:
+        await direct_trader.run_exit_watch(session, fresh, now, send)
+    except Exception:  # noqa: BLE001
+        logger.exception("watch-monitor: 직접 매매 청산 감시 오류")
     return {"ran": ran, "reason": reason, "alerts": len(new_rows)}

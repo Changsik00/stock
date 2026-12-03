@@ -13,6 +13,7 @@ import {
   toggleAutoTrade,
   updateManualExitRules,
 } from '../api'
+import DirectTradePanel from '../components/DirectTradePanel'
 import { Collapsible } from '../components/ManualTradePanel'
 import { PositionCard, StatusBar, TodayLine, WaitingCard } from '../components/TradePanels'
 import { applyDevMock } from '../devMock'
@@ -710,6 +711,7 @@ export default function AutoTradePage() {
       {manualBuyError && <div className="state">수동 매수 실패: {manualBuyError}</div>}
       {manualSellError && <div className="state">수동 매도 실패: {manualSellError}</div>}
 
+      <h2 className="mt-title at-section-title">① 자동매매 (0167A0)</h2>
       <StatusBar state={state} onToggle={handleToggle} busy={toggleBusy} />
 
       {!state && !stateError && <div className="at-card"><div className="mt-skel at-chart-skel" aria-hidden="true" /></div>}
@@ -724,6 +726,9 @@ export default function AutoTradePage() {
       {state && <OrderAmountPanel state={state} onSaved={loadState} />}
 
       <TodayLine rows={todayRows} loading={todayLoading} error={todayError} qty={qty} />
+
+      {/* ② 직접 매매(Phase 5.142 2단계) — 자동매매와 스위치·포지션·기록이 모두 별개 */}
+      <DirectTradePanel />
 
       <Collapsible title="기록·설정" summary="성과 · 전체 일지 · 엔진 규칙 · 후보 종목 · 실계좌 동기화" storageKey="at-records-open">
         <p className="at-note">이 영역에서는 주문이 나가지 않습니다(동기화는 잔고 조회·정정만).</p>

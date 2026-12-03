@@ -153,7 +153,7 @@ function AnalysisPanel({ analysis, stale, failed }) {
 }
 
 // 조건 가이드 — 종류별 설명, 현재 기준가로 계산한 예시, OR 규칙, 추천 조합 적용 버튼. 기본 접힘.
-function GuideBody({ base, onApply, current, disabled }) {
+function GuideBody({ base, onApply, current, disabled, direct = false }) {
   const ex = (kind, value, extra) => {
     const px = previewTrigger({ kind, value, ...extra }, base)
     return px == null ? '' : ` 예: 기준가 ${priceLabel(base)} 기준 ${priceLabel(px)}.`
@@ -190,11 +190,18 @@ function GuideBody({ base, onApply, current, disabled }) {
         있습니다. 예: +1% 도달 후 고점 −0.5% 에 익절 +3%를 더하면 +1%~+3% 구간에서는 고점을 따라가며 지키고, +3%에
         닿으면 바로 익절합니다. 익절이 '도달 후' 값 이하이면 고점 대비 조건은 작동하지 못합니다.
       </p>
+      {direct ? (
+        <p className="at-guide-p">
+          <b>직접 매매 감시</b> 약 10초마다 가격을 확인하고, 조건에 닿으면 매수1호가로 전량 매도합니다. 주문 시간(09:00:30~15:19:30) 밖에서는
+          팔지 않고 알림만 남깁니다. 장 마감 강제청산·외인 수급 반전 청산은 없고, 손절을 걸지 않으면 얼마나 떨어져도 자동으로 팔리지 않습니다.
+        </p>
+      ) : (
       <p className="at-guide-p">
         <b>수동 포지션 추가 규칙</b> 15:20~15:30 장마감 강제청산(오버나잇 예외 없음)과 외인 수급 반전 청산도 함께 적용됩니다. 기본 손절은
         적용되지 않으므로 손절을 직접 거는 것이 안전합니다. 엔진은 약 30초마다 확인하므로 급변 시 체결가가 조건
         가격보다 불리할 수 있습니다.
       </p>
+      )}
       <div className="at-k">추천 조합 (누르면 아래 조건이 이 조합으로 바뀝니다)</div>
       <div className="at-guide-recs" role="group" aria-label="추천 조합">
         {RECOMMENDED.map((r) => (
@@ -251,7 +258,7 @@ export function Collapsible({ title, summary, warn, badge, storageKey, children 
 }
 
 // 조건 선택 UI — 프리셋 select + 숫자 input + 조합 프리셋 칩. rules는 부모가 소유한다(controlled).
-function RuleEditor({ rules, onChange, base, peak, baseNote, disabled, analysis, stale, failed }) {
+export function RuleEditor({ rules, onChange, base, peak, baseNote, disabled, analysis, stale, failed, direct = false }) {
   const [presetId, setPresetId] = useState('tp1')
   const [val, setVal] = useState('1')
   const [act, setAct] = useState('')
@@ -371,7 +378,7 @@ function RuleEditor({ rules, onChange, base, peak, baseNote, disabled, analysis,
         {' · 최대 5개 · 같은 종류는 하나만(새로 추가하면 교체)'}
       </div>
       <Collapsible title="조건 가이드" summary="종류별 설명 · 추천 조합" storageKey="at-guide-open">
-        <GuideBody base={base} current={rules} disabled={disabled} onApply={onChange} />
+        <GuideBody base={base} current={rules} disabled={disabled} onApply={onChange} direct={direct} />
       </Collapsible>
 
       {presets.length > 0 && (
