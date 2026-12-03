@@ -335,10 +335,23 @@ def _fake_regime(kosdaq_confirmed_streak: int = 0):
     return fn
 
 
+def _fake_flow_series(kospi_foreign: float | None = 1000.0, raise_error: bool = False):
+    """Phase 5.148 — EOD 오버나잇 판정용 코스피 외국인 현물 장중 누적(백만원). None이면 데이터 없음."""
+    async def fn(session, days=1):
+        if raise_error:
+            raise RuntimeError("장중 수급 조회 실패(테스트)")
+        pts = [] if kospi_foreign is None else [{"time": "15:09", "value": kospi_foreign}]
+        return {"date": "2026-08-06", "series": {"kospi": {"외국인": pts, "기관계": [], "개인": []},
+                                                  "kosdaq": {"외국인": [], "기관계": [], "개인": []}}, "market_closed": False}
+
+    return fn
+
+
 @pytest.fixture(autouse=True)
 def _patch_risk_and_regime_default(monkeypatch):
     monkeypatch.setattr(auto_trader, "_warm_index_tiles_live", _fake_index_tiles_live())
     monkeypatch.setattr(auto_trader, "_warm_regime", _fake_regime())
+    monkeypatch.setattr(auto_trader.intraday_snapshot, "get_flow_series", _fake_flow_series())
 
 
 @pytest.fixture(autouse=True)
@@ -1016,6 +1029,10 @@ def _patch_regime(monkeypatch, kosdaq_confirmed_streak: int = 0, raise_error: bo
     monkeypatch.setattr(auto_trader, "_warm_regime", fn)
 
 
+def _patch_kospi_foreign(monkeypatch, value: float | None = 1000.0, raise_error: bool = False):
+    monkeypatch.setattr(auto_trader.intraday_snapshot, "get_flow_series", _fake_flow_series(value, raise_error))
+
+
 def _patch_foreign_flow(monkeypatch, spot_value: float | None):
     async def fn(session, days=1):
         spot = [] if spot_value is None else [{"time": "10:00:00", "value": spot_value}]
@@ -1193,7 +1210,7 @@ async def test_eod_forced_exit_reproduces_actual_incident(monkeypatch):
     await _set_state(enabled=True, status="holding", entry_price=entry_price, entry_qty=1)
     _patch_signals(monkeypatch, ma_state="none", is_spike=False, bars_close=current_price)
     _patch_risk_alert(monkeypatch, alerts=[])  # 리스크 경보 없음
-    _patch_regime(monkeypatch, kosdaq_confirmed_streak=0)  # 코스닥 외국인 매도 스트릭 아님
+    _patch_kospi_foreign(monkeypatch, 1000.0)  # 코스피 외국인 순매수(Phase 5.148 조건 충족)
     fake_cls = _patch_kiwoom_client(monkeypatch)
 
     async with async_session_factory() as session:
@@ -1216,6 +1233,51 @@ async def test_eod_forced_exit_reproduces_actual_incident(monkeypatch):
     assert "trailing 아님" in logs[0].reason
 
 
+async def _trailing_at_eod(monkeypatch):
+    entry_price = 16000.0
+    peak_price = entry_price * 1.03
+    current_price = peak_price * 0.998
+    await _set_state(enabled=True, status="trailing", entry_price=entry_price, entry_qty=1, peak_price=peak_price)
+    _patch_signals(monkeypatch, ma_state="none", is_spike=False, bars_close=current_price)
+    _patch_risk_alert(monkeypatch, alerts=[])
+    return _patch_kiwoom_client(monkeypatch)
+
+
+async def test_eod_overnight_uses_kospi_foreign_spot_not_kosdaq_streak(monkeypatch):
+    """Phase 5.148(사용자 결정 "바꿔"): 오버나잇 조건은 코스닥 외국인 연속성이 아니라 15:10 코스피 외국인 현물 장중 누적
+    순매수 > 0이다. 코스닥 외국인이 2일 연속 매도(옛 규칙=청산)여도 코스피 외국인이 순매수면 보유."""
+    fake_cls = await _trailing_at_eod(monkeypatch)
+    _patch_regime(monkeypatch, kosdaq_confirmed_streak=-2)
+    _patch_kospi_foreign(monkeypatch, 52_000.0)
+    async with async_session_factory() as session:
+        result = await auto_trader.run_auto_trade(session, now_kst=dt.time(15, 25))
+    assert result["action"] == "none"
+    assert fake_cls.instances == []
+
+
+async def test_eod_forced_exit_when_kospi_foreign_net_selling(monkeypatch):
+    """코스닥 외국인이 매수 중(옛 규칙=보유)이어도 15:10 코스피 외국인 현물이 순매도면 청산."""
+    fake_cls = await _trailing_at_eod(monkeypatch)
+    _patch_kospi_foreign(monkeypatch, 1000.0)
+    _patch_kospi_foreign(monkeypatch, -195_500.0)
+    async with async_session_factory() as session:
+        result = await auto_trader.run_auto_trade(session, now_kst=dt.time(15, 15))
+    assert result["action"] == "exit_eod_forced"
+    assert fake_cls.instances != []
+    logs = await _log_rows()
+    assert "코스피 외국인" in logs[0].reason
+
+
+async def test_eod_forced_exit_when_kospi_foreign_data_missing(monkeypatch):
+    """장중 코스피 외국인 수급이 없으면(수집 공백) 모르는 채로 넘기지 않는다 — 청산."""
+    fake_cls = await _trailing_at_eod(monkeypatch)
+    _patch_kospi_foreign(monkeypatch, None)
+    async with async_session_factory() as session:
+        result = await auto_trader.run_auto_trade(session, now_kst=dt.time(15, 15))
+    assert result["action"] == "exit_eod_forced"
+    assert fake_cls.instances != []
+
+
 async def test_eod_forced_exit_when_risk_alert_active_overrides_good_conditions(monkeypatch):
     """나머지 3개 조건(평가손익>0, trailing, 스트릭 정상)이 전부 통과여도
     리스크 경보가 활성 중이면 무조건 청산."""
@@ -1226,7 +1288,7 @@ async def test_eod_forced_exit_when_risk_alert_active_overrides_good_conditions(
     )
     _patch_signals(monkeypatch, ma_state="none", is_spike=False, bars_close=current_price)
     _patch_risk_alert(monkeypatch, alerts=[{"kind": "circuit_breaker", "market": "kosdaq", "severity": 2}])
-    _patch_regime(monkeypatch, kosdaq_confirmed_streak=3)
+    _patch_kospi_foreign(monkeypatch, 1000.0)
     fake_cls = _patch_kiwoom_client(monkeypatch)
 
     async with async_session_factory() as session:
@@ -1239,7 +1301,7 @@ async def test_eod_forced_exit_when_risk_alert_active_overrides_good_conditions(
     assert "리스크 경보" in logs[0].reason
 
 
-async def test_eod_forced_exit_when_kosdaq_foreign_selling_streak(monkeypatch):
+async def test_eod_forced_exit_when_kospi_foreign_selling_old_streak_case(monkeypatch):
     entry_price = 16000.0
     current_price = entry_price * 1.02
     await _set_state(
@@ -1247,7 +1309,7 @@ async def test_eod_forced_exit_when_kosdaq_foreign_selling_streak(monkeypatch):
     )
     _patch_signals(monkeypatch, ma_state="none", is_spike=False, bars_close=current_price)
     _patch_risk_alert(monkeypatch, alerts=[])
-    _patch_regime(monkeypatch, kosdaq_confirmed_streak=-2)  # 코스닥 외국인 2일 연속 매도
+    _patch_kospi_foreign(monkeypatch, -1000.0)  # Phase 5.148: 코스피 외국인 순매도
     fake_cls = _patch_kiwoom_client(monkeypatch)
 
     async with async_session_factory() as session:
@@ -1256,7 +1318,7 @@ async def test_eod_forced_exit_when_kosdaq_foreign_selling_streak(monkeypatch):
     assert result["action"] == "exit_eod_forced"
     assert fake_cls.instances != []
     logs = await _log_rows()
-    assert "코스닥 외국인" in logs[0].reason
+    assert "코스피 외국인" in logs[0].reason
 
 
 async def test_eod_overnight_allowed_when_all_conditions_met(monkeypatch):
@@ -1272,7 +1334,7 @@ async def test_eod_overnight_allowed_when_all_conditions_met(monkeypatch):
     )
     _patch_signals(monkeypatch, ma_state="none", is_spike=False, bars_close=current_price)
     _patch_risk_alert(monkeypatch, alerts=[])
-    _patch_regime(monkeypatch, kosdaq_confirmed_streak=2)  # 코스닥 외국인 매수 중
+    _patch_kospi_foreign(monkeypatch, 1000.0)  # 코스피 외국인 순매수
     fake_cls = _patch_kiwoom_client(monkeypatch)
 
     async with async_session_factory() as session:
@@ -1333,7 +1395,7 @@ async def test_eod_forced_exit_regime_fetch_failure_falls_back_to_exit(monkeypat
     )
     _patch_signals(monkeypatch, ma_state="none", is_spike=False, bars_close=current_price)
     _patch_risk_alert(monkeypatch, alerts=[])
-    _patch_regime(monkeypatch, raise_error=True)
+    _patch_kospi_foreign(monkeypatch, raise_error=True)
     fake_cls = _patch_kiwoom_client(monkeypatch)
 
     async with async_session_factory() as session:

@@ -721,6 +721,19 @@ export async function toggleAutoTrade(enabled) {
 // PUT /api/auto-trade/order-amount { amount?: 10000~1000000 | null, fixed_qty?: 1~1000 | null } -> 갱신된 state + applies:"next_entry".
 // body 객체를 그대로 보낸다(키가 없는 필드는 서버가 그대로 둔다). amount null=기본값(100만원), fixed_qty null=수량 고정 해제.
 // 범위 밖이면 400(detail 한국어 메시지). 다음 진입부터 적용된다.
+export async function setAutoTradeOvernightForce(enabled) {
+  const res = await fetch('/api/auto-trade/overnight-force', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled }),
+  })
+  const text = await res.text()
+  const parsed = text ? JSON.parse(text) : null
+  if (!res.ok) throw apiError(res.status, parsed)
+  return parsed
+}
+
+// Phase 5.147 — 위 주석(order-amount)과 같은 규약. 오늘 15:10 강제청산만 건너뛰는 옵션(409=설정 불가 시간/휴장일).
 export async function setAutoTradeOrderAmount(payload) {
   const res = await fetch('/api/auto-trade/order-amount', {
     method: 'PUT',

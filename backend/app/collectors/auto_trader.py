@@ -137,8 +137,9 @@ KRX 동시호가(장 시작 08:30~09:00, 장 마감 15:20~15:30)에는 주문이
   확인). 손절/트레일청산/강제청산 경로는 이 함수를 절대 호출하지 않는다.
 - **§5.55-2 장마감 전 조건부 오버나잇 청산**(최우선 규칙): `_handle_position`이
   손절/트레일청산으로 이어지지 않은 뒤(`_check_forced_exits`) 리스크 경보
-  (`_warm_index_tiles_live` 재사용) + regime(`_warm_regime` 재사용, 코스닥
-  외국인 `confirmed_streak`)를 조회해 `evaluate_eod_forced_exit`에 넘긴다.
+  (`_warm_index_tiles_live` 재사용) + 코스피 외국인 현물 장중 누적 순매수
+  (`intraday_snapshot.get_flow_series`, Phase 5.148에서 코스닥 외국인 `confirmed_streak` 대신)를
+  조회해 `evaluate_eod_forced_exit`에 넘긴다.
   regime/리스크 조회가 상대적으로 무겁고 15:10~15:30 사이에만 의미가 있어
   30초 `watch_stop_loss`가 아니라 60초 `run_auto_trade`에서만 평가한다.
   **regime 조회 자체가 실패하면 안전 측(청산)으로 폴백**한다 — "확인 못 함"을
@@ -173,6 +174,7 @@ import datetime as dt
 import json
 import logging
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..clients.kiwoom import MAX_ORDER_NOTIONAL_KRW, KiwoomClient, parse_quote_levels
@@ -865,6 +867,10 @@ async def run_auto_trade(
             result["action"] = "stale_data"
             return result
 
+        # Phase 5.147 — 지난 날짜의 '오늘 무조건 오버나잇' 값은 이후 날짜 첫 평가에서 자동 해제한다.
+        effective_today = dt.datetime.strptime(effective_today_str, "%Y%m%d").date()
+        await _clear_stale_overnight_force(session, state, effective_today)
+
         current_price = bars[-1]["close"]
         ma_cross = moving_average_cross(bars)
         vspike = volume_spike(bars)
@@ -908,7 +914,8 @@ async def run_auto_trade(
             )
 
         return await _handle_position(
-            session, state, code, current_price, signal_snapshot, result, effective_now_kst, risk_alert_active
+            session, state, code, current_price, signal_snapshot, result, effective_now_kst, risk_alert_active,
+            effective_today,
         )
 
 
@@ -1204,6 +1211,52 @@ async def _execute_sell(
     return result
 
 
+def force_overnight_active(force_date: dt.date | None, now_kst: dt.datetime) -> bool:
+    """Phase 5.147 — '오늘 무조건 오버나잇' 옵션이 지금(KST) 유효한가. 설정 날짜가 오늘과 같을 때만 True
+    (날짜가 지나면 자연히 꺼진다). 15:10 EOD 강제청산 생략에만 쓰이며 다른 청산 규칙과는 무관하다."""
+    return force_date is not None and force_date == now_kst.date()
+
+
+async def _clear_stale_overnight_force(session: AsyncSession, state: AutoTradeState, today: dt.date) -> None:
+    """Phase 5.147 — 지난 날짜의 오버나잇 옵션 값을 이후 날짜 첫 평가에서 NULL로 되돌리고 기록한다."""
+    stale = getattr(state, "overnight_force_date", None)
+    if stale is None or stale >= today:
+        return
+    state.overnight_force_date = None
+    await session.commit()
+    await _log(
+        session,
+        event_type="settings_change",
+        code=state.code or TARGET_CODE,
+        price=None,
+        reason=f"오늘 무조건 오버나잇 자동 해제({today.isoformat()})",
+    )
+
+
+async def _log_forced_hold_once_per_day(
+    session: AsyncSession, state: AutoTradeState, code: str, price: float, today: dt.date, eod_decision: dict
+) -> None:
+    """Phase 5.147 — 옵션으로 EOD 강제청산을 건너뛴 사실을 하루 1회만 `eod_hold_forced`로 남긴다(DB 기준 dedup)."""
+    start = dt.datetime.combine(today, dt.time(0, 0), tzinfo=KST)
+    exists = (
+        await session.execute(
+            select(AutoTradeLog.id)
+            .where(AutoTradeLog.event_type == "eod_hold_forced", AutoTradeLog.ts >= start)
+            .limit(1)
+        )
+    ).first()
+    if exists:
+        return
+    original = ("청산" if eod_decision.get("should_exit") else "보유") + " — " + str(eod_decision.get("reason"))
+    await _log(
+        session,
+        event_type="eod_hold_forced",
+        code=code,
+        price=price,
+        reason=f"사용자 '오늘 무조건 오버나잇' 옵션으로 15:10 강제청산 생략 (원래 판정: {original})",
+    )
+
+
 async def _check_forced_exits(
     session: AsyncSession,
     state: AutoTradeState,
@@ -1213,6 +1266,7 @@ async def _check_forced_exits(
     result: dict,
     now_kst: dt.time,
     risk_alert_active: bool,
+    today: dt.date | None = None,
 ) -> dict:
     """PLAN.md §5.55-2/§5.55-4 — `decide_position_action`이 "none"/
     "peak_update"/"trail_activate"를 반환해 매도로 이어지지 않은 뒤에도, 이
@@ -1252,12 +1306,16 @@ async def _check_forced_exits(
     if not (EOD_FORCED_EXIT_START <= now_kst <= EOD_FORCED_EXIT_END):
         return result
 
+    # Phase 5.148(2026-12-03 사용자 결정): 오버나잇 수급 조건 = 15:10 코스피 외국인 현물 장중 누적 순매수 > 0
+    # (이전: 코스닥 외국인 confirmed_streak >= 0). 값이 없거나 조회 실패면 "확인 못 함" -> 안전 측(청산).
     try:
-        regime = await _warm_regime(session)
-        kosdaq_foreign_streak_ok = regime["kosdaq"]["외국인"]["confirmed_streak"] >= 0
+        flow = await intraday_snapshot.get_flow_series(session, days=1)
+        pts = ((flow.get("series") or {}).get("kospi") or {}).get("외국인") or []
+        kospi_foreign_value = float(pts[-1]["value"]) if pts else None
     except Exception as e:  # noqa: BLE001 - "확인 못 함"을 안전 측(청산)으로 폴백
-        logger.warning("auto-trade: EOD 강제청산 판정용 regime 조회 실패, 안전 측(청산)으로 폴백: %s", e)
-        kosdaq_foreign_streak_ok = False
+        logger.warning("auto-trade: EOD 판정용 코스피 외국인 장중 수급 조회 실패, 안전 측(청산)으로 폴백: %s", e)
+        kospi_foreign_value = None
+    kospi_foreign_spot_positive = kospi_foreign_value is not None and kospi_foreign_value > 0
 
     unrealized_pnl_positive = current_price > entry_price
 
@@ -1265,9 +1323,18 @@ async def _check_forced_exits(
         now_kst=now_kst,
         status=state.status,
         unrealized_pnl_positive=unrealized_pnl_positive,
-        kosdaq_foreign_streak_ok=kosdaq_foreign_streak_ok,
+        kospi_foreign_spot_positive=kospi_foreign_spot_positive,
         risk_alert_active=risk_alert_active,
     )
+    # Phase 5.147 — 사용자가 '오늘 무조건 오버나잇'을 켠 날은 EOD 강제청산만 건너뛴다(매도·동시호가 대기매도 모두
+    # 없음). 손절/트레일/수급반전은 위에서 이미 먼저 평가됐고 30초 손절 감시도 그대로라 영향 없다.
+    effective_today = today if today is not None else dt.datetime.now(KST).date()
+    if force_overnight_active(
+        getattr(state, "overnight_force_date", None), dt.datetime.combine(effective_today, now_kst, tzinfo=KST)
+    ) and state.status in ("holding", "trailing"):
+        await _log_forced_hold_once_per_day(session, state, code, current_price, effective_today, eod_decision)
+        result["eod_hold_forced"] = True
+        return result
     if eod_decision["should_exit"]:
         result["action"] = "exit_eod_forced"
         return await _execute_sell(
@@ -1303,6 +1370,7 @@ async def _handle_manual_position(
     now_kst: dt.time,
     risk_alert_active: bool,
     rules: list[dict],
+    today: dt.date | None = None,
 ) -> dict:
     """Phase 5.118 — 수동 진입 포지션(60초 경로). 사용자 조건에 닿으면 `_execute_sell`로 매도하고,
     아니면 고점만 갱신한 뒤 장마감 강제청산·외인 수급 반전(`_check_forced_exits`)은 그대로 적용한다.
@@ -1325,7 +1393,7 @@ async def _handle_manual_position(
         state.peak_price = decision["new_peak_price"]
         await session.commit()
     return await _check_forced_exits(
-        session, state, code, current_price, signal_snapshot, result, now_kst, risk_alert_active
+        session, state, code, current_price, signal_snapshot, result, now_kst, risk_alert_active, today
     )
 
 
@@ -1385,6 +1453,7 @@ async def _handle_position(
     result: dict,
     now_kst: dt.time,
     risk_alert_active: bool,
+    today: dt.date | None = None,
 ) -> dict:
     # Phase 5.118 — 수동 매수로 진입한 포지션은 사용자가 고른 조건으로 청산 판정한다
     # (고정 손절/트레일 대신). 자동 진입(entry_source가 None/'auto')은 아래 기존 경로 그대로.
@@ -1392,7 +1461,7 @@ async def _handle_position(
     if manual_rules is not None:
         return await _handle_manual_position(
             session, state, code, current_price, signal_snapshot, result, now_kst, risk_alert_active,
-            manual_rules,
+            manual_rules, today,
         )
 
     # PLAN.md §5.83(2026-09-09) — 트레일 청산이 ratchet 방식(고점 대비 반납폭)
@@ -1410,7 +1479,7 @@ async def _handle_position(
 
     if decision["action"] == "none":
         return await _check_forced_exits(
-            session, state, code, current_price, signal_snapshot, result, now_kst, risk_alert_active
+            session, state, code, current_price, signal_snapshot, result, now_kst, risk_alert_active, today
         )
 
     if decision["action"] == "peak_update":
@@ -1418,7 +1487,7 @@ async def _handle_position(
         state.peak_price = decision["new_peak_price"]
         await session.commit()
         return await _check_forced_exits(
-            session, state, code, current_price, signal_snapshot, result, now_kst, risk_alert_active
+            session, state, code, current_price, signal_snapshot, result, now_kst, risk_alert_active, today
         )
 
     if decision["action"] == "trail_activate":
@@ -1434,7 +1503,7 @@ async def _handle_position(
             signal_snapshot=signal_snapshot,
         )
         return await _check_forced_exits(
-            session, state, code, current_price, signal_snapshot, result, now_kst, risk_alert_active
+            session, state, code, current_price, signal_snapshot, result, now_kst, risk_alert_active, today
         )
 
     # stop_loss 또는 exit_trail -> 매도. 손절은 항상 최우선(decide_position_action이

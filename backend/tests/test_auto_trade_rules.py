@@ -286,7 +286,7 @@ def test_eod_forced_exit_not_applicable_outside_time_window():
         now_kst=dt.time(14, 0),
         status="holding",
         unrealized_pnl_positive=True,
-        kosdaq_foreign_streak_ok=True,
+        kospi_foreign_spot_positive=True,
         risk_alert_active=False,
     )
     assert decision["should_exit"] is False
@@ -297,7 +297,7 @@ def test_eod_forced_exit_not_applicable_when_idle():
         now_kst=dt.time(15, 25),
         status="idle",
         unrealized_pnl_positive=True,
-        kosdaq_foreign_streak_ok=True,
+        kospi_foreign_spot_positive=True,
         risk_alert_active=False,
     )
     assert decision["should_exit"] is False
@@ -309,7 +309,7 @@ def test_eod_forced_exit_risk_alert_forces_exit_unconditionally():
         now_kst=dt.time(15, 25),
         status="trailing",
         unrealized_pnl_positive=True,
-        kosdaq_foreign_streak_ok=True,
+        kospi_foreign_spot_positive=True,
         risk_alert_active=True,
     )
     assert decision["should_exit"] is True
@@ -321,7 +321,7 @@ def test_eod_forced_exit_allows_overnight_when_all_three_conditions_met():
         now_kst=dt.time(15, 25),
         status="trailing",
         unrealized_pnl_positive=True,
-        kosdaq_foreign_streak_ok=True,
+        kospi_foreign_spot_positive=True,
         risk_alert_active=False,
     )
     assert decision["should_exit"] is False
@@ -333,7 +333,7 @@ def test_eod_forced_exit_boundary_times_inclusive():
             now_kst=t,
             status="holding",
             unrealized_pnl_positive=True,
-            kosdaq_foreign_streak_ok=True,
+            kospi_foreign_spot_positive=True,
             risk_alert_active=False,
         )
         assert decision["should_exit"] is True  # holding(트레일 이력 없음) -> 강제청산
@@ -344,23 +344,23 @@ def test_eod_forced_exit_negative_pnl_forces_exit():
         now_kst=dt.time(15, 25),
         status="trailing",
         unrealized_pnl_positive=False,
-        kosdaq_foreign_streak_ok=True,
+        kospi_foreign_spot_positive=True,
         risk_alert_active=False,
     )
     assert decision["should_exit"] is True
     assert "평가손익" in decision["reason"]
 
 
-def test_eod_forced_exit_kosdaq_foreign_selling_streak_forces_exit():
+def test_eod_forced_exit_kospi_foreign_net_selling_forces_exit():
     decision = rules.evaluate_eod_forced_exit(
         now_kst=dt.time(15, 25),
         status="trailing",
         unrealized_pnl_positive=True,
-        kosdaq_foreign_streak_ok=False,
+        kospi_foreign_spot_positive=False,
         risk_alert_active=False,
     )
     assert decision["should_exit"] is True
-    assert "코스닥 외국인" in decision["reason"]
+    assert "코스피 외국인" in decision["reason"]  # Phase 5.148 조건 교체
 
 
 def test_eod_forced_exit_holding_without_trail_history_forces_exit_even_if_pnl_positive():
@@ -373,7 +373,7 @@ def test_eod_forced_exit_holding_without_trail_history_forces_exit_even_if_pnl_p
         now_kst=dt.time(15, 22),
         status="holding",
         unrealized_pnl_positive=True,
-        kosdaq_foreign_streak_ok=True,
+        kospi_foreign_spot_positive=True,
         risk_alert_active=False,
     )
     assert decision["should_exit"] is True
@@ -423,7 +423,7 @@ def test_eod_forced_exit_starts_at_1510():
         now_kst=dt.time(15, 12),
         status="holding",
         unrealized_pnl_positive=False,
-        kosdaq_foreign_streak_ok=True,
+        kospi_foreign_spot_positive=True,
         risk_alert_active=False,
     )
     assert decision["should_exit"] is True
@@ -435,7 +435,7 @@ def test_eod_forced_exit_not_before_1510():
         now_kst=dt.time(15, 9),
         status="holding",
         unrealized_pnl_positive=False,
-        kosdaq_foreign_streak_ok=False,
+        kospi_foreign_spot_positive=False,
         risk_alert_active=True,
     )
     assert decision["should_exit"] is False

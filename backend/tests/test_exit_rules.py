@@ -438,10 +438,10 @@ async def test_manual_flow_reversal_still_applies(sells, monkeypatch):
 
 
 async def test_manual_eod_forced_exit_still_applies(sells, no_flow, monkeypatch):
-    async def regime(session):
-        return {"kosdaq": {"외국인": {"confirmed_streak": -3}}}
+    async def flow(session, days=1):  # Phase 5.148: 오버나잇 조건 = 코스피 외국인 현물 장중 순매수
+        return {"series": {"kospi": {"외국인": [{"time": "15:09", "value": -3000.0}]}}}
 
-    monkeypatch.setattr(auto_trader, "_warm_regime", regime)
+    monkeypatch.setattr(auto_trader.intraday_snapshot, "get_flow_series", flow)
     await _handle(manual_state([R("take_profit_pct", 5)]), 9990, now=dt.time(15, 25))
     assert [c["event"] for c in sells] == ["exit_eod_forced"]
 

@@ -53,6 +53,7 @@ from ..collectors.auto_trader import (
     ORDER_FIXED_QTY_MIN,
 )
 from ..db import get_session
+from ..krx_calendar import is_krx_closed
 from ..market_hours import KST
 from ..models import AutoTradeLog, AutoTradeState, ExitPreset, StockIntradayBar, StockOhlcv
 from ..quant.auto_trade_backtest import run_backtest
@@ -89,6 +90,24 @@ class OrderAmountBody(BaseModel):
     amount: int | None = None
     # Phase 5.146 — 수량 고정 모드(주). 키 없음=그대로, null=고정 해제(금액 모드), 1~1000=N주 고정.
     fixed_qty: int | None = None
+
+
+class OvernightForceBody(BaseModel):
+    """Phase 5.147 — '오늘 무조건 오버나잇' 켜기/끄기."""
+
+    enabled: bool
+
+
+def _now_kst() -> dt.datetime:
+    """현재 KST 시각 — 테스트에서 시계를 고정하기 위한 얇은 래퍼."""
+    return dt.datetime.now(KST)
+
+
+def _overnight_force_view(row: AutoTradeState, now: dt.datetime | None = None) -> dict:
+    """`/state`용: 오늘 날짜로 설정돼 있을 때만 active(지난 날짜 값은 비활성으로 보인다)."""
+    d = getattr(row, "overnight_force_date", None)
+    active = auto_trader_mod.force_overnight_active(d, now or _now_kst())
+    return {"active": active, "date": d.isoformat() if active else None}
 
 
 class ManualBuyBody(BaseModel):
@@ -324,10 +343,13 @@ def _serialize_state(
 
     entry_source = _entry_source_label(row)
     manual = _serialize_manual(row)
+    overnight_force = _overnight_force_view(row)
     peak_f = float(row.peak_price) if row.peak_price is not None else None
     entry_f = float(row.entry_price) if row.entry_price is not None else None
     held = row.status in ("holding", "trailing")
     return {
+        # Phase 5.147 — '오늘 무조건 오버나잇'(오늘 15:10 강제청산만 생략, 내일 자동 해제)
+        "overnight_force": overnight_force,
         # Phase 5.121 — 조회 전용 노출(판정·킬스위치와 무관)
         "mode": derive_mode(row.enabled, row.status, entry_source),
         "entry_reason": entry_reason if held else None,
@@ -521,6 +543,34 @@ async def set_order_amount(body: OrderAmountBody, session: AsyncSession = Depend
     out["order_amount"] = row.order_amount_krw
     out["applies"] = "next_entry"
     return out
+
+
+@router.put("/overnight-force")
+async def set_overnight_force(body: OvernightForceBody, session: AsyncSession = Depends(get_session)) -> dict:
+    """Phase 5.147 — '오늘 무조건 오버나잇' 옵션. 켜면 오늘(KST) 15:10 EOD 강제청산만 건너뛴다(손절·트레일·수급반전은 그대로).
+    KRX 거래일 15:30 전에만 켤 수 있고(그 외 409), 끄기는 언제든 가능하다. 대기/보유 모두 허용하며
+    킬스위치·status·포지션 필드는 건드리지 않는다. 날짜가 바뀌면 엔진이 자동 해제한다."""
+    now = _now_kst()
+    today = now.date()
+    if body.enabled and (is_krx_closed(today) or now.time() >= dt.time(15, 30)):
+        raise HTTPException(
+            status_code=409,
+            detail="장 마감 후에는 설정할 수 없습니다 — 오늘 15:10 판단에만 적용되는 옵션입니다"
+            if not is_krx_closed(today)
+            else "휴장일에는 설정할 수 없습니다 — 거래일 15:30 전에만 켤 수 있습니다",
+        )
+    row = await _get_or_create_state(session)
+    row.overnight_force_date = today if body.enabled else None
+    await _log(
+        session,
+        event_type="settings_change",
+        code=row.code or TARGET_CODE,
+        price=None,
+        reason=f"오늘 무조건 오버나잇 켬({today.isoformat()})" if body.enabled else "오늘 무조건 오버나잇 끔",
+    )
+    await session.commit()
+    await session.refresh(row)
+    return _serialize_state(row, current_price=None)
 
 
 @router.post("/manual-buy")

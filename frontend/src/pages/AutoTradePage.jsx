@@ -9,6 +9,7 @@ import {
   manualBuyAutoTrade,
   manualSellAutoTrade,
   setAutoTradeOrderAmount,
+  setAutoTradeOvernightForce,
   syncAutoTradeState,
   toggleAutoTrade,
   updateManualExitRules,
@@ -163,6 +164,67 @@ function OrderAmountPanel({ state, onSaved }) {
   )
 }
 
+// 오늘 무조건 오버나잇(Phase 5.147) — 오늘 15:10 EOD 강제청산만 건너뛴다(손절·트레일·수급반전은 그대로).
+// 날짜가 바뀌면 서버가 자동으로 끈다. 15:30 이후·주말은 켤 수 없다(휴장일은 서버 409 메시지로 안내).
+function OvernightForcePanel({ state, onSaved }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(null)
+  if (!state) return null
+  const of = state.overnight_force
+  const active = !!of?.active
+  const now = new Date()
+  const kstDay = new Date(`${kstDateStr(now)}T00:00:00+09:00`).getUTCDay() // 로컬 TZ와 무관하게 KST 요일
+  const kstHm = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Seoul', hour: '2-digit', minute: '2-digit', hour12: false }).format(now)
+  const weekend = kstDay === 0 || kstDay === 6
+  const afterClose = kstHm >= '15:30'
+  const blocked = weekend || afterClose
+  const hint = weekend ? '휴장일에는 켤 수 없습니다.' : afterClose ? '15:30 이후에는 켤 수 없습니다 — 오늘 15:10 판단에만 적용되는 옵션입니다.' : null
+  const mmdd = of?.date ? `${of.date.slice(5, 7)}/${of.date.slice(8, 10)}` : ''
+
+  const toggle = async () => {
+    if (!active) {
+      const msg =
+        '오늘 15:10 강제청산을 건너뛰고 내일까지 보유합니다. 손절·트레일은 그대로 작동합니다. ' +
+        '밤사이 갭하락 위험이 있습니다(최근 63일 중 15일이 −2% 이하 갭, 최악 −13.9%). 내일이 되면 자동으로 꺼집니다. 켤까요?'
+      if (!window.confirm(msg)) return
+    }
+    setBusy(true)
+    setError(null)
+    try {
+      await setAutoTradeOvernightForce(!active)
+      await onSaved?.()
+    } catch (e) {
+      setError(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="at-block at-overnight">
+      <div className="at-k">오늘 무조건 오버나잇</div>
+      <div className="at-overnight-row">
+        {active ? (
+          <span className="badge badge-warn">오늘({mmdd})만 · 내일 자동 해제</span>
+        ) : (
+          <span className="at-sub-inline">꺼짐 — 오늘 15:10 판단 규칙대로</span>
+        )}
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm"
+          disabled={busy || (!active && blocked)}
+          onClick={toggle}
+        >
+          {active ? '끄기' : '켜기'}
+        </button>
+      </div>
+      {!active && hint && <div className="at-sub">{hint}</div>}
+      {active && <div className="at-sub">오늘 15:10 강제청산을 건너뜁니다. 손절·트레일·수급반전 청산은 그대로 작동합니다.</div>}
+      {error && <div className="at-sub at-warn-text" role="alert">설정 실패: {error}</div>}
+    </div>
+  )
+}
+
 function rateClass(rate) {
   if (rate === null || rate === undefined) return ''
   return rate > 0 ? 'up' : rate < 0 ? 'down' : ''
@@ -242,7 +304,7 @@ const buildStrategyRules = (target) => [
   {
     label: '장마감 전 조건부 오버나잇 청산 (§5.55-2)',
     value:
-      '15:10 KST 이후 보유 중이면: 리스크 경보 활성 시 무조건 청산. 아니면 (평가손익>0) AND (status=="trailing") AND (코스닥 외국인 연속매도 아님) 셋 다 충족해야 오버나잇 허용, 하나라도 실패 시 무조건 청산',
+      '15:10 KST 이후 보유 중이면: 리스크 경보 활성 시 무조건 청산. 아니면 (평가손익>0) AND (status=="trailing") AND (15:10 코스피 외국인 현물 장중 순매수>0) 셋 다 충족해야 오버나잇 허용, 하나라도 실패 시 무조건 청산',
   },
   {
     label: '리스크 경보 연동 (§5.55-3)',
@@ -770,6 +832,7 @@ export default function AutoTradePage() {
       )}
       {holding && manualBuyNotice && <div className="at-sub at-notice" role="status">{manualBuyNotice}</div>}
 
+      {state && <OvernightForcePanel state={state} onSaved={loadState} />}
       {state && <OrderAmountPanel state={state} onSaved={loadState} />}
 
       <TodayLine rows={todayRows} loading={todayLoading} error={todayError} qty={qty} />

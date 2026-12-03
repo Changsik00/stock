@@ -2565,6 +2565,7 @@ button.fa-row:hover { background: var(--chip-bg); }
 .at-add { display: flex; flex-wrap: wrap; gap: var(--sp-1); align-items: center; }
 .at-add select.er-input { flex: 1 1 180px; min-width: 0; }
 .at-add input.er-input { flex: 1 1 120px; min-width: 0; }
+.at-overnight-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-top: var(--sp-1); }
 .at-amount-now { font-size: var(--fs-title); font-weight: 700; font-variant-numeric: tabular-nums; margin-top: var(--sp-1); }
 .at-amount-presets { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: var(--sp-2); }
 .at-amount-form { margin-top: var(--sp-2); }

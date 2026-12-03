@@ -363,7 +363,7 @@ def evaluate_eod_forced_exit(
     now_kst: dt.time,
     status: str,
     unrealized_pnl_positive: bool,
-    kosdaq_foreign_streak_ok: bool,
+    kospi_foreign_spot_positive: bool,
     risk_alert_active: bool,
 ) -> dict[str, Any]:
     """§5.55-2(최우선 규칙 — 2026-08-05 실제 손실 사고를 직접 막았을 규칙):
@@ -380,9 +380,10 @@ def evaluate_eod_forced_exit(
        b. `status == "trailing"`(장중 한 번이라도 +1% 이상 올라 트레일 모드에
           진입한 이력 — 그냥 "holding"인 채로 15:10을 맞으면 그 자체가 "이
           진입이 안 먹혔다"는 신호이므로 오버나잇 자격이 없다).
-       c. `kosdaq_foreign_streak_ok`(코스닥 외국인 `confirmed_streak >= 0` —
-          연속 매도 중이 아님, 호출부가 `/api/markets/regime`에서 계산해
-          넘긴다).
+       c. `kospi_foreign_spot_positive`(15:10 시점 코스피 외국인 현물 장중 누적 순매수 > 0 —
+          Phase 5.148, 2026-12-03 사용자 결정으로 "코스닥 외국인 confirmed_streak >= 0"에서 교체.
+          근거(PLAN 5.147): 0167A0 58일 기준 외국인 현물 순매수일 익일 시가 갭 +0.77%(−1%↓ 갭 20%) vs
+          순매도일 −0.77%(42%), 15:10 장중 부호와 확정 부호 일치 96%. 호출부가 장중 수급에서 계산해 넘긴다).
 
     호출부가 regime/리스크 경보 조회 자체에 실패했을 때 이 값들을 어떻게
     채울지는(예: "확인 못 함 = 조건 미충족으로 간주") 이 함수의 책임이
@@ -411,8 +412,8 @@ def evaluate_eod_forced_exit(
         failed_conditions.append("평가손익<=0")
     if status != "trailing":
         failed_conditions.append(f"status={status!r}(trailing 아님 -> 장중 트레일 진입 이력 없음)")
-    if not kosdaq_foreign_streak_ok:
-        failed_conditions.append("코스닥 외국인 confirmed_streak<0(연속 매도 중)")
+    if not kospi_foreign_spot_positive:
+        failed_conditions.append("코스피 외국인 현물 장중 누적 순매수<=0(또는 확인 불가)")
 
     if failed_conditions:
         return {
@@ -425,8 +426,8 @@ def evaluate_eod_forced_exit(
     return {
         "should_exit": False,
         "reason": (
-            "15:10 이후 오버나잇 조건 3개(평가손익>0, status=trailing, 코스닥 외국인 "
-            "confirmed_streak>=0) 모두 충족, 리스크 경보도 없음 -> 오버나잇 보유 허용"
+            "15:10 이후 오버나잇 조건 3개(평가손익>0, status=trailing, 코스피 외국인 "
+            "현물 장중 순매수>0) 모두 충족, 리스크 경보도 없음 -> 오버나잇 보유 허용"
         ),
     }
 
