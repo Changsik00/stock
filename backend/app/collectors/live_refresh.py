@@ -149,6 +149,10 @@ STOCK_FLOW_SCAN_INTERVAL_SECONDS = 600
 # 실제로 더 빨리 반응하게 하는 게 목적이다.
 AUTO_TRADE_WATCH_INTERVAL_SECONDS = 30
 
+# 10초 티어 — 모니터 탭 관심 종목 시세·알림(PLAN.md Phase 5.141). ka10095 한 번에 최대 20종목(실측 0.44초),
+# 자동매매가 쓰지 않는 TR이라 6회/분은 rate limit(TR별 독립 버킷)에 안전하다.
+WATCH_MONITOR_INTERVAL_SECONDS = 10
+
 
 async def _run_live_refresh() -> None:
     # 2026-07-21(NXT) — 이 잡은 attention(개별 종목, NXT 08:00~20:00 필요)과
@@ -459,6 +463,20 @@ async def _run_auto_trade_watch() -> None:
             logger.warning("auto-trade-watch(30s) 실패: %s", e)
 
 
+async def _run_watch_monitor() -> None:
+    """10초 티어 — 모니터 탭 관심 종목 시세 + 알림(Phase 5.141). 시간 게이트(거래일 09:00~15:30:59)는
+    `watch_monitor.run_watch_tick`이 스스로 판정한다. 주문과 무관한 읽기 전용 잡이다."""
+    from . import watch_monitor
+
+    async with async_session_factory() as session:
+        try:
+            result = await watch_monitor.run_watch_tick(session)
+            if result.get("alerts"):
+                logger.info("watch-monitor(10s): %s", result)
+        except Exception as e:  # noqa: BLE001 - 이 잡이 죽어도 다음 10초 틱에서 다시 시도한다
+            logger.warning("watch-monitor(10s) 실패: %s", e)
+
+
 async def _run_nasdaq_futures_morning_job() -> None:
     """평일 07:50 KST 1회 — PLAN.md §5.54-7/§5.56(2026-08-05/06 사용자 지적:
     "나스닥 선물은 자주 확인할 필요 없다, NXT 개장(08:00 KST) 10분 전에
@@ -546,6 +564,16 @@ def start_live_refresh_scheduler() -> AsyncIOScheduler:
         # 킬스위치 기본 OFF + watch_stop_loss 자체가 즉시 반환하므로(모듈
         # docstring 참고) 기동 즉시 실행해도 무해하다 — 위 60초/7분 잡과
         # 동일하게 첫 tick을 기다리지 않는다.
+        next_run_time=dt.datetime.now(),
+    )
+    scheduler.add_job(
+        _run_watch_monitor,
+        IntervalTrigger(seconds=WATCH_MONITOR_INTERVAL_SECONDS),
+        id="watch_monitor",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+        # 시간 게이트가 틱 안에 있고 읽기 전용이라 기동 즉시 실행해도 무해하다.
         next_run_time=dt.datetime.now(),
     )
     scheduler.add_job(

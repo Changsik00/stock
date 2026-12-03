@@ -25,6 +25,8 @@ import {
   fetchGroupsLive,
   fetchIndexTilesLive,
   fetchMacroSeries,
+  fetchMonitorAlerts,
+  fetchMonitorWatchlist,
   fetchMarketIntraday,
   fetchMarketSeries,
   fetchNqComovement,
@@ -321,3 +323,20 @@ export const useAutoTradeState = () =>
 // 데이터 신선도 배너(5분)
 export const useFreshness = () =>
   useQuery({ queryKey: dq.freshness(), queryFn: () => fetchFreshness(), refetchInterval: 5 * 60_000, enabled: !STATIC_DATA })
+
+// 모니터 탭(Phase 5.141) — 서버 루프가 10초마다 시세를 갱신하므로 화면도 10초 폴링.
+export const MONITOR_POLL = 10_000
+export const useMonitorWatchlist = () =>
+  useQuery({
+    queryKey: ['monitor', 'watchlist'],
+    queryFn: () => fetchMonitorWatchlist(),
+    refetchInterval: MONITOR_POLL,
+    staleTime: 5_000,
+  })
+export const useMonitorAlerts = () =>
+  useQuery({
+    queryKey: ['monitor', 'alerts'],
+    queryFn: () => fetchMonitorAlerts(50),
+    refetchInterval: MONITOR_POLL,
+    staleTime: 5_000,
+  })

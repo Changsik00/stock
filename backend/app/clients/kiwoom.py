@@ -522,6 +522,7 @@ TR_RESOURCE_URL: dict[str, str] = {
     "ka10075": "/api/dostk/acnt",  # 미체결요청 (PLAN.md §5.48, 미확정 — 실호출로 확정 필요, 읽기전용)
     "kt00018": "/api/dostk/acnt",  # 계좌평가잔고내역요청 (PLAN.md §5.78, 2026-08-26 URL/최상위 필드 실호출 확정, 읽기전용)
     "ka10004": "/api/dostk/mrkcond",  # 주식호가요청 (매물대 확인, 2026-08-03 실호출 확정)
+    "ka10095": "/api/dostk/stkinfo",  # 관심종목정보요청 (모니터 탭 다종목 시세, Phase 5.141 실호출 확정, 읽기전용)
 }
 
 # ka10080/ka20005 tic_scope 허용값 — 2026-07-21 실호출로 8개 전부 확인(모듈
@@ -940,6 +941,16 @@ class KiwoomClient:
         """종목기본정보요청 (ka10001). `code`: 거래소별 종목코드(예: "005930")."""
         data, _ = await self.call_tr("ka10001", {"stk_cd": code})
         return data
+
+    async def get_watch_quotes(self, codes: list[str]) -> list[dict[str, Any]]:
+        """관심종목정보요청 (ka10095) — **읽기전용**, Phase 5.141 실호출 확정.
+
+        여러 종목 시세를 한 번에 받는다(20종목 0.44초 실측). 코드는 ``|``로 이어 보낸다.
+        파싱은 ``parse_watch_quotes``(순수 함수)가 맡는다. 코드가 없으면 호출하지 않는다."""
+        if not codes:
+            return []
+        data, _ = await self.call_tr("ka10095", {"stk_cd": "|".join(codes)})
+        return parse_watch_quotes(data)
 
     async def stock_quote(self, code: str) -> dict[str, Any]:
         """주식호가요청 (ka10004) — **2026-08-03 실호출 확정**(모듈 docstring
@@ -1791,3 +1802,56 @@ def parse_quote_levels(data: dict) -> dict:
         "total_bid_qty": _parse_quote_value(data.get("tot_buy_req")),
         "base_time": data.get("bid_req_base_tm") or None,
     }
+
+
+def _watch_num(raw: Any, keep_sign: bool = False) -> float | None:
+    """ka10095 숫자 문자열 -> float. 빈 값/파싱 실패는 None.
+
+    가격 필드의 +/- 부호는 전일 종가 대비 방향일 뿐이므로 기본은 절댓값(``keep_sign=False``).
+    등락률(flu_rt)·전일대비(pred_pre)는 부호를 유지한다."""
+    if raw is None:
+        return None
+    text = str(raw).strip().replace(",", "")
+    if not text:
+        return None
+    try:
+        value = float(text)
+    except ValueError:
+        return None
+    return value if keep_sign else abs(value)
+
+
+def parse_watch_quotes(data: dict[str, Any]) -> list[dict[str, Any]]:
+    """ka10095 응답(``atn_stk_infr``) -> 종목별 dict 리스트(순수 함수).
+
+    반환 키: code, name, price, base_price(전일 종가), change, flu_rt(부호 유지 %), volume,
+    trde_prica(거래대금, 백만원), cntr_str(체결강도), open, high, low, upl(상한가), lst(하한가),
+    cntr_tm(HHMMSS), date(YYYYMMDD). 현재가가 없는 행은 버린다."""
+    out: list[dict[str, Any]] = []
+    for r in (data or {}).get("atn_stk_infr") or []:
+        code = str(r.get("stk_cd") or "").strip()
+        price = _watch_num(r.get("cur_prc"))
+        if not code or price is None:
+            continue
+        volume = _watch_num(r.get("trde_qty"))
+        out.append(
+            {
+                "code": code,
+                "name": str(r.get("stk_nm") or "").strip(),
+                "price": price,
+                "base_price": _watch_num(r.get("base_pric")),
+                "change": _watch_num(r.get("pred_pre"), keep_sign=True),
+                "flu_rt": _watch_num(r.get("flu_rt"), keep_sign=True),
+                "volume": int(volume) if volume is not None else None,
+                "trde_prica": _watch_num(r.get("trde_prica")),
+                "cntr_str": _watch_num(r.get("cntr_str")),
+                "open": _watch_num(r.get("open_pric")),
+                "high": _watch_num(r.get("high_pric")),
+                "low": _watch_num(r.get("low_pric")),
+                "upl": _watch_num(r.get("upl_pric")),
+                "lst": _watch_num(r.get("lst_pric")),
+                "cntr_tm": str(r.get("cntr_tm") or "").strip() or None,
+                "date": str(r.get("dt") or "").strip() or None,
+            }
+        )
+    return out

@@ -58,6 +58,10 @@ class Settings(BaseSettings):
     # true가 아니면 API를 호출하지 않는다(무효 키로 하루 3번 401이 나던 것을 막는다).
     narrative_api_llm_enabled: bool = False
 
+    # 모니터 탭 알림 텔레그램 전송(Phase 5.141). 둘 다 있어야 전송하고, 없으면 앱 내 알림함만 쓴다.
+    telegram_bot_token: str | None = None
+    telegram_chat_id: str | None = None
+
 
 @lru_cache
 def get_settings() -> Settings:

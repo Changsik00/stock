@@ -15,7 +15,6 @@ import httpx
 import pytest
 
 from app.clients.kiwoom import (
-    MAX_ORDER_NOTIONAL_KRW,
     KiwoomAPIError,
     KiwoomAuthError,
     KiwoomClient,
@@ -658,6 +657,16 @@ async def test_place_buy_order_sends_correct_body(make_client):
     assert data["ord_no"] == "0000001"
 
 
+@pytest.fixture
+def caps_50k(monkeypatch):
+    """Phase 5.138(2026-12-01): 실제 매수 캡은 100만원. 아래 캡 가드 테스트는 경계 로직만 보므로 5만원/10만원으로 고정한다."""
+    from app.clients import kiwoom as kiwoom_mod
+
+    monkeypatch.setattr(kiwoom_mod, "MAX_ORDER_NOTIONAL_KRW", 50_000)
+    monkeypatch.setattr(kiwoom_mod, "SELL_MAX_ORDER_NOTIONAL_KRW", 100_000)
+
+
+@pytest.mark.usefixtures("caps_50k")
 async def test_place_buy_order_over_cap_raises_without_any_http_call(make_client):
     """이 테스트가 이 작업 전체의 핵심 안전장치다: notional이 캡을 넘으면
     ValueError만 던지는 게 아니라, 실제로 HTTP 계층에 단 1건도 요청이 나가지
@@ -679,6 +688,7 @@ async def test_place_buy_order_over_cap_raises_without_any_http_call(make_client
     assert calls["count"] == 0
 
 
+@pytest.mark.usefixtures("caps_50k")
 async def test_place_sell_order_over_cap_raises_without_any_http_call(make_client):
     """매도 캡(Phase 5.122: 매수 캡의 2배=10만원) 초과 시에도 HTTP 호출이 전혀 없어야 한다."""
     calls = {"count": 0}
@@ -697,6 +707,7 @@ async def test_place_sell_order_over_cap_raises_without_any_http_call(make_clien
     assert calls["count"] == 0
 
 
+@pytest.mark.usefixtures("caps_50k")
 async def test_place_buy_order_at_exact_cap_boundary_is_allowed(make_client):
     """정확히 5만원(경계값)은 거부되면 안 된다 — 캡이 `>`이지 `>=`가 아님을 확인."""
     captured = {}
@@ -710,7 +721,7 @@ async def test_place_buy_order_at_exact_cap_boundary_is_allowed(make_client):
     client = make_client(handler)
     try:
         quantity, price = 10, 5000
-        assert quantity * price == MAX_ORDER_NOTIONAL_KRW
+        assert quantity * price == 50_000  # caps_50k 픽스처로 고정한 캡
         data = await client.place_buy_order("007980", quantity, price)
     finally:
         await client.aclose()

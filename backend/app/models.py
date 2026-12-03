@@ -991,3 +991,33 @@ class ExitPreset(Base):
     created_at: Mapped[dt.datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+
+
+class WatchItem(Base):
+    """모니터 탭 관심 종목(Phase 5.141) — 최대 20개. 기존 ``watchlist``(수집 대상)와 별개."""
+
+    __tablename__ = "watch_item"
+
+    code: Mapped[str] = mapped_column(String(20), primary_key=True)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    market: Mapped[str] = mapped_column(String(10), nullable=False)
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    target_up: Mapped[float | None] = mapped_column(Numeric(18, 2))
+    target_down: Mapped[float | None] = mapped_column(Numeric(18, 2))
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class AlertEvent(Base):
+    """모니터 알림 기록(Phase 5.141) — 알림함 표시 + 알림 이후 흐름 검증용."""
+
+    __tablename__ = "alert_event"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    ts: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+    code: Mapped[str] = mapped_column(String(20), nullable=False)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    kind: Mapped[str] = mapped_column(String(30), nullable=False)
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    price: Mapped[float | None] = mapped_column(Numeric(18, 2))
+    detail: Mapped[str | None] = mapped_column(Text)  # JSON 문자열
+    read: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")

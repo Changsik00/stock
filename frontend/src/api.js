@@ -840,3 +840,28 @@ export const analyzeExitRules = (rules, { entryPrice, peak } = {}) =>
 export const fetchExitPresets = () => getJson('/api/auto-trade/exit-presets')
 export const addExitPreset = (name, rules) => sendJson('POST', '/api/auto-trade/exit-presets', { name, rules })
 export const deleteExitPreset = (id) => sendJson('DELETE', `/api/auto-trade/exit-presets/${id}`)
+
+// ---- 모니터 탭(Phase 5.141) — 관심 종목 시세·알림함. 종목 검색은 기존 fetchStockSearch를 쓴다.
+async function monitorJson(method, url, body) {
+  const res = await fetch(url, {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  const text = await res.text()
+  const parsed = text ? JSON.parse(text) : null
+  if (!res.ok) throw apiError(res.status, parsed)
+  return parsed
+}
+
+// GET -> { items: [{code,name,market,sort_order,target_up,target_down,price,flu_rt,change,change_5m_pct,
+//   trde_prica(백만원),cntr_str,high,low,upl,lst,quote_time,stale}], count, max, fetched_at, market_open, interval_sec }
+export const fetchMonitorWatchlist = () => getJson('/api/monitor/watchlist')
+export const addMonitorWatch = (code) => monitorJson('POST', '/api/monitor/watchlist', { code })
+export const patchMonitorWatch = (code, body) =>
+  monitorJson('PATCH', `/api/monitor/watchlist/${encodeURIComponent(code)}`, body)
+export const deleteMonitorWatch = (code) =>
+  monitorJson('DELETE', `/api/monitor/watchlist/${encodeURIComponent(code)}`)
+// GET -> { items: [{id,ts,code,name,kind,message,price,read}], unread_count } 최신순
+export const fetchMonitorAlerts = (limit = 50) => getJson(`/api/monitor/alerts?limit=${limit}`)
+export const markMonitorAlertsRead = (body) => monitorJson('POST', '/api/monitor/alerts/read', body)

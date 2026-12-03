@@ -73,6 +73,48 @@ DATASETS: list[Dataset] = [
 ]
 
 
+# ---------------------------------------------------------------- 장중 라이브 루프 (Phase 5.141)
+
+@dataclass(frozen=True)
+class LiveLoop:
+    """장중 주기 루프(DB 일봉 표가 아니라 인메모리 시세 캐시) — 세션 안에서 max_age_sec 이내에 성공해야 한다."""
+
+    key: str
+    name: str
+    interval_sec: int
+    session_start: dt.time
+    session_end: dt.time  # 이 시각의 같은 분 끝(:59)까지 포함 — 동시호가 단일가(15:30) 반영
+    max_age_sec: int  # 마지막 성공 후 이 시간이 지나면 stale (주기의 3배 + 여유)
+
+
+LIVE_LOOPS: list[LiveLoop] = [
+    # 모니터 탭 관심 종목 시세(ka10095) — 거래일 09:00:00~15:30:59, 10초마다
+    LiveLoop("watch_monitor", "모니터 관심 종목 시세", 10, dt.time(9, 0), dt.time(15, 30), 35),
+]
+
+
+def in_live_session(loop: LiveLoop, now_kst: dt.datetime) -> bool:
+    now = _aware(now_kst).astimezone(KST)
+    if not is_trading_day(now.date()):
+        return False
+    t = now.time()
+    end = dt.time(loop.session_end.hour, loop.session_end.minute, 59)
+    return loop.session_start <= t <= end
+
+
+def judge_live(loop: LiveLoop, now_kst: dt.datetime, last_ok: dt.datetime | None) -> str:
+    """'idle'(세션 밖) / 'ok' / 'stale'. 순수 함수 — 세션 시작 직후 max_age_sec 동안은 아직 첫 성공 전일 수 있어 ok."""
+    now = _aware(now_kst).astimezone(KST)
+    if not in_live_session(loop, now):
+        return "idle"
+    start = dt.datetime.combine(now.date(), loop.session_start, tzinfo=KST)
+    if last_ok is not None and (now - _aware(last_ok)).total_seconds() <= loop.max_age_sec:
+        return "ok"
+    if last_ok is None and (now - start).total_seconds() <= loop.max_age_sec:
+        return "ok"
+    return "stale"
+
+
 # ---------------------------------------------------------------- 날짜 계산 (순수)
 
 def _aware(now: dt.datetime) -> dt.datetime:

@@ -2781,3 +2781,113 @@ button.fa-row:hover { background: var(--chip-bg); }
 .fm-foot { margin: var(--sp-2) 0 0; padding-top: var(--sp-3); border-top: 1px solid var(--border); font-size: var(--fs-label); line-height: 1.5; color: var(--text-secondary); }
 .fm-prev { font-size: var(--fs-label); color: var(--text-secondary); border: 1px solid var(--border); border-radius: 999px; padding: 1px var(--sp-2); white-space: nowrap; }
 .vr-card.fm-skel[aria-busy='true'] { min-height: 420px; }
+
+/* ===== 모니터 탭(Phase 5.141) — 관심 종목 시세 + 알림함. 토큰·간격은 모바일형 방향(DESIGN.md)을 따른다. ===== */
+.mon-page { padding-bottom: var(--sp-5); }
+.mon-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-3); }
+.mon-page .mt-title { margin: var(--sp-5) 0 var(--sp-3); display: block; }
+.mon-head .mt-title { margin-bottom: 0; }
+.mon-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.mon-search { width: 280px; max-width: 100%; }
+.mon-search .stock-search { margin-bottom: 0; }
+.mon-notify { min-height: 36px; padding: 0 var(--sp-3); font-size: var(--fs-label); }
+.mon-status { margin: var(--sp-2) 0 var(--sp-3); font-size: var(--fs-label); color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.mon-warn { margin: 0 0 var(--sp-3); font-size: var(--fs-label); color: var(--warn-text); }
+.mon-error {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3);
+  margin-bottom: var(--sp-3); padding: var(--sp-3);
+  font-size: var(--fs-body); color: var(--warn-text);
+  border: 1px solid var(--warn-text); border-radius: var(--r-card);
+}
+.mon-empty {
+  padding: var(--sp-4); font-size: var(--fs-body); color: var(--text-secondary);
+  border: 1px dashed var(--border); border-radius: var(--r-card);
+}
+.mon-skel-list { height: 132px; border-radius: var(--r-card); }
+.mon-skel-inbox { height: 160px; border-radius: var(--r-card); }
+.mon-na { color: var(--text-secondary); }
+
+/* 목록: 한 덩어리(행 사이 1px 구분선). 데스크톱은 열 정렬, 모바일은 카드형 행 */
+.mon-list { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-card); overflow: hidden; }
+.mon-row {
+  display: grid;
+  grid-template-columns: minmax(140px, 1.5fr) 96px 84px 84px 84px 80px minmax(200px, 1.4fr) 56px;
+  align-items: center; gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-4);
+  border-top: 1px solid var(--border);
+  font-size: var(--fs-body); font-variant-numeric: tabular-nums;
+}
+.mon-row:first-child { border-top: 0; }
+.mon-row-head { font-size: var(--fs-label); color: var(--text-secondary); padding-top: var(--sp-2); padding-bottom: var(--sp-2); }
+.mon-row-head .mon-cell:first-child, .mon-row-head .mon-cell:nth-child(7) { text-align: left; }
+.mon-cell { min-width: 0; text-align: right; }
+.mon-cell.mon-name, .mon-cell.mon-targets { text-align: left; }
+.mon-price { font-weight: 700; font-size: var(--fs-title); letter-spacing: -0.01em; }
+.mon-name-btn {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
+  max-width: 100%; padding: 0; font: inherit; text-align: left; color: var(--text-primary);
+  background: none; border: 0; cursor: pointer;
+}
+.mon-name-btn:hover .mon-name-text { text-decoration: underline; text-underline-offset: 3px; }
+.mon-name-btn:focus-visible { outline: 2px solid var(--series-price); outline-offset: 2px; border-radius: 4px; }
+.mon-name-text { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.mon-code { font-size: var(--fs-label); color: var(--text-secondary); }
+.mon-targets { display: flex; gap: var(--sp-2); }
+.mon-target { display: inline-flex; align-items: center; gap: var(--sp-1); min-width: 0; }
+.mon-target-label { font-size: var(--fs-label); color: var(--text-secondary); flex: none; }
+.mon-target-input {
+  width: 84px; min-width: 0; min-height: 32px; padding: 0 var(--sp-2);
+  font: inherit; font-size: 13px; text-align: right; font-variant-numeric: tabular-nums;
+  color: var(--text-primary); background: var(--surface);
+  border: 1px solid var(--axis); border-radius: 6px;
+}
+.mon-target-input:focus-visible { outline: 2px solid var(--series-price); outline-offset: 1px; }
+.mon-del { text-align: right; }
+
+/* 알림함 */
+.mon-inbox-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); }
+.mon-inbox-head .mt-title { margin-bottom: var(--sp-3); }
+.mon-inbox { list-style: none; margin: 0; padding: 0; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-card); overflow: hidden; }
+.mon-alert { display: flex; gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); border-top: 1px solid var(--border); }
+.mon-alert:first-child { border-top: 0; }
+.mon-dot { width: 8px; height: 8px; margin-top: 7px; flex: none; border-radius: 50%; background: var(--series-price); }
+.mon-dot.read { background: transparent; border: 1px solid var(--axis); box-sizing: border-box; }
+.mon-alert-body { min-width: 0; flex: 1; }
+.mon-alert-top { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); margin-bottom: var(--sp-1); }
+.mon-alert-time { font-size: var(--fs-label); color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.mon-alert-msg { font-size: var(--fs-body); line-height: 1.45; overflow-wrap: anywhere; }
+.mon-alert:not(.unread) .mon-alert-msg { color: var(--text-secondary); }
+.mon-chip {
+  display: inline-flex; align-items: center; gap: var(--sp-1);
+  padding: 2px var(--sp-2); font-size: var(--fs-label); font-weight: 500;
+  color: var(--text-secondary); background: var(--chip-bg); border-radius: 999px;
+}
+.mon-chip-dir { font-size: 10px; }
+.mon-chip-dir.up { color: var(--up); }
+.mon-chip-dir.down { color: var(--down); }
+.mon-foot { margin: var(--sp-4) 0 0; font-size: var(--fs-label); line-height: 1.5; color: var(--text-secondary); }
+
+@media (max-width: 859px) {
+  .mon-row-head { display: none; }
+  .mon-row {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--sp-2) var(--sp-3); padding: var(--sp-4);
+  }
+  .mon-cell { text-align: left; }
+  .mon-cell[data-label]::before {
+    content: attr(data-label); display: block; margin-bottom: 2px;
+    font-size: var(--fs-label); color: var(--text-secondary);
+  }
+  .mon-cell.mon-name { grid-column: 1 / 3; }
+  .mon-cell.mon-price { grid-column: 3; text-align: right; }
+  .mon-cell.mon-price::before { display: none; }
+  .mon-cell.mon-targets { grid-column: 1 / 3; }
+  .mon-cell.mon-del { grid-column: 3; }
+  .mon-target-input { width: 100%; }
+  .mon-target { flex: 1; }
+}
+@media (max-width: 639px) {
+  .mon-search { width: 100%; }
+  .mon-tools { width: 100%; }
+  .mon-notify { min-height: 44px; }
+}

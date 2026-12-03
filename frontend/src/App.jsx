@@ -3,6 +3,7 @@ import { STATIC_DATA } from './api'
 import AutoTradePage from './pages/AutoTradePage'
 import DashboardPage from './pages/DashboardPage'
 import MarketPage from './pages/MarketPage'
+import MonitorPage from './pages/MonitorPage'
 import NarrativePage from './pages/NarrativePage'
 import ScorecardPage from './pages/ScorecardPage'
 import PlaceholderPage from './pages/PlaceholderPage'
@@ -26,6 +27,8 @@ const PAGES = [
   ...(STATIC_DATA ? [] : [{ key: 'scorecard', label: '성적표', component: ScorecardPage }]),
   { key: 'stock', label: '종목', component: null },
   { key: 'etf', label: 'ETF', component: null },
+  // '모니터' 탭(Phase 5.141) — 관심 종목 시세·알림. 라이브 API 전용이라 정적 배포에서는 숨긴다.
+  ...(STATIC_DATA ? [] : [{ key: 'monitor', label: '모니터', component: MonitorPage }]),
   ...(STATIC_DATA ? [] : [{ key: 'auto-trade', label: '매매', component: AutoTradePage }]),
 ]
 
