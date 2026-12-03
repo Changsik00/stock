@@ -45,6 +45,7 @@ function qtyLabel(state) {
   const t = state?.target
   if (!t) return ''
   if (t.qty) return `${t.qty}주`
+  if (t.order_mode === 'fixed_qty' && t.order_fixed_qty != null) return `${t.order_fixed_qty}주 고정`
   const cap = t.max_order_notional || 50000
   const budget = t.total_budget || cap
   const limit = Math.min(cap, budget, t.order_amount_effective || budget)

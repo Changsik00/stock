@@ -26,13 +26,15 @@ const manwon = (v) => (v % 10000 === 0 ? `${numFmt.format(v / 10000)}만원` : `
 
 const AMOUNT_PRESETS = [100000, 300000, 500000, 1000000]
 
-// 1회 매수 금액 설정(Phase 5.142) — 자동 진입·수동 매수 모두 이 한도로 수량을 정한다. 보유 중에도 바꿀 수
-// 있으며 다음 진입부터 적용된다. 저장 전 확인창을 거치고, 서버 400 메시지는 그대로 보여준다.
+// 매수 수량 설정(Phase 5.142 금액 모드 / 5.146 수량 고정 모드) — 자동 진입·수동 매수 모두 같은 규칙으로 수량을 정한다.
+// 보유 중에도 바꿀 수 있으며 다음 진입부터 적용된다. 저장 전 확인창을 거치고, 서버 400 메시지는 그대로 보여준다.
 function OrderAmountPanel({ state, onSaved }) {
   const t = state?.target
   const effective = t?.order_amount_effective
   const min = t?.order_amount_min ?? 10000
   const max = t?.order_amount_max ?? 1000000
+  const fixedQty = t?.order_fixed_qty ?? null
+  const fixed = t?.order_mode === 'fixed_qty' && fixedQty != null
   const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
@@ -41,20 +43,24 @@ function OrderAmountPanel({ state, onSaved }) {
 
   const ref = Number(state?.reference_price)
   const price = ref > 0 ? ref : null
-  const qtyText = price ? `예상 약 ${numFmt.format(Math.floor(effective / price))}주 · 기준가 ${numFmt.format(price)}원 기준.` : ''
+  const qtyText = fixed
+    ? `기준가 ${price ? numFmt.format(price) : '-'}원 기준 약 ${price ? numFmt.format(fixedQty * price) : '-'}원. 금액 설정은 적용되지 않습니다.`
+    : price
+      ? `예상 약 ${numFmt.format(Math.floor(effective / price))}주 · 기준가 ${numFmt.format(price)}원 기준.`
+      : ''
   const parsed = draft === '' ? null : Number(draft)
   const valid = parsed != null && Number.isInteger(parsed) && parsed >= min && parsed <= max
 
-  const save = async (amount) => {
-    const label = amount == null ? `기본값(${numFmt.format(max)}원)` : `${numFmt.format(amount)}원`
-    if (!window.confirm(`다음 매수부터 ${label} 한도로 삽니다. 계속할까요?`)) return
+  // payload: 서버로 보낼 body. message: 확인창 문구. done: 저장 후 안내.
+  const submit = async (payload, message, done) => {
+    if (!window.confirm(message)) return
     setBusy(true)
     setError(null)
     setNotice(null)
     try {
-      await setAutoTradeOrderAmount(amount)
+      await setAutoTradeOrderAmount(payload)
       setDraft('')
-      setNotice(`저장했습니다. 다음 매수부터 ${label} 한도가 적용됩니다.`)
+      setNotice(done)
       await onSaved?.()
     } catch (e) {
       setError(e.message)
@@ -63,23 +69,64 @@ function OrderAmountPanel({ state, onSaved }) {
     }
   }
 
+  const saveAmount = (amount) => {
+    const label = amount == null ? `기본값(${numFmt.format(max)}원)` : `${numFmt.format(amount)}원`
+    // 고정 모드에서 금액을 고르면 고정 모드를 해제하고 금액 모드로 돌아간다는 점을 확인창에 밝힌다.
+    if (fixed) {
+      return submit(
+        { fixed_qty: null, amount },
+        `1주 고정 모드를 끄고 금액 모드(${label} 한도)로 돌아갑니다. 다음 매수부터 적용됩니다. 계속할까요?`,
+        `저장했습니다. 고정 모드를 해제했고 다음 매수부터 ${label} 한도가 적용됩니다.`,
+      )
+    }
+    return submit(
+      { amount },
+      `다음 매수부터 ${label} 한도로 삽니다. 계속할까요?`,
+      `저장했습니다. 다음 매수부터 ${label} 한도가 적용됩니다.`,
+    )
+  }
+
   return (
     <div className="at-block at-amount">
-      <div className="at-k">1회 매수 금액</div>
+      <div className="at-k">매수 수량 설정</div>
       <div className="at-amount-now">
-        {manwon(effective)}
-        {t.order_amount == null && <span className="at-sub-inline"> 기본값</span>}
+        {fixed ? `${numFmt.format(fixedQty)}주 고정` : `1회 매수 금액 ${manwon(effective)}`}
+        {fixed ? (
+          <span className="at-sub-inline"> 검증 모드</span>
+        ) : (
+          t.order_amount == null && <span className="at-sub-inline"> 기본값</span>
+        )}
       </div>
       <div className="at-sub">
-        {qtyText.trim() || '기준가를 불러오지 못해 예상 수량은 표시하지 않습니다.'} 최종 수량은 주문 시점의 매도1호가와 주문가능금액으로 정해집니다.
+        {qtyText.trim() || '기준가를 불러오지 못해 예상 수량은 표시하지 않습니다.'}{' '}
+        {fixed
+          ? '주문가능금액과 주문 캡이 모자라면 주문하지 않습니다.'
+          : '최종 수량은 주문 시점의 매도1호가와 주문가능금액으로 정해집니다.'}
       </div>
       <div className="at-amount-presets">
+        {!fixed && (
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            disabled={busy}
+            onClick={() =>
+              submit({ fixed_qty: 1 }, '다음 매수부터 1주만 삽니다. 계속할까요?', '저장했습니다. 다음 매수부터 1주만 삽니다.')
+            }
+          >
+            1주 고정
+          </button>
+        )}
+        {fixed && (
+          <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => saveAmount(1000000)}>
+            금액 모드로 (100만원)
+          </button>
+        )}
         {AMOUNT_PRESETS.filter((v) => v >= min && v <= max).map((v) => (
-          <button key={v} type="button" className="btn btn-secondary btn-sm" disabled={busy || v === effective} onClick={() => save(v)}>
+          <button key={v} type="button" className="btn btn-secondary btn-sm" disabled={busy || (!fixed && v === effective)} onClick={() => saveAmount(v)}>
             {manwon(v)}
           </button>
         ))}
-        <button type="button" className="btn btn-ghost btn-sm" disabled={busy || t.order_amount == null} onClick={() => save(null)}>
+        <button type="button" className="btn btn-ghost btn-sm" disabled={busy || (!fixed && t.order_amount == null)} onClick={() => saveAmount(null)}>
           기본값
         </button>
       </div>
@@ -87,7 +134,7 @@ function OrderAmountPanel({ state, onSaved }) {
         className="at-add at-amount-form"
         onSubmit={(e) => {
           e.preventDefault()
-          if (valid) save(parsed)
+          if (valid) saveAmount(parsed)
         }}
       >
         <input

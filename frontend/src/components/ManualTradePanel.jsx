@@ -672,10 +672,12 @@ export default function ManualBuyBox({ state, onBuy, buyBusy, buyNotice }) {
   const ref = state?.reference_price
   // Phase 5.122 — 수량 고정(1주) 폐지: 한도 내 최대 수량. 예상 수량은 기준가 기준 추정치일 뿐이다.
   const limit = Math.min(target?.max_order_notional || 50000, target?.total_budget || 50000, target?.order_amount_effective || Infinity)
-  const limitText = `${Math.round(limit / 10000)}만원 한도`
-  const estQty = ref > 0 ? Math.floor(limit / ref) : null
-  const qtyNote =
-    (estQty != null ? `예상 수량: 약 ${estQty}주(기준가 ${priceLabel(ref)} 기준, ${limitText}). ` : `수량: ${limitText} 내 최대. `) +
+  const fixedQty = target?.order_mode === 'fixed_qty' ? target?.order_fixed_qty : null
+  const limitText = fixedQty != null ? `${fixedQty}주 고정` : `${Math.round(limit / 10000)}만원 한도`
+  const estQty = fixedQty != null ? fixedQty : ref > 0 ? Math.floor(limit / ref) : null
+  const qtyNote = fixedQty != null
+    ? `수량: ${fixedQty}주 고정(검증 모드, 기준가 ${priceLabel(ref)}). 주문가능금액이 모자라면 주문하지 않으며, 일부만 체결되면 체결된 수량만 보유합니다.`
+    : (estQty != null ? `예상 수량: 약 ${estQty}주(기준가 ${priceLabel(ref)} 기준, ${limitText}). ` : `수량: ${limitText} 내 최대. `) +
     '최종 수량은 주문 시점의 매도1호가와 계좌 주문가능금액으로 결정되며, 일부만 체결되면 체결된 수량만 보유합니다.'
   const stopless = !hasStop(rules)
   const { analysis, stale, failed } = useExitAnalysis(rules)
@@ -713,7 +715,7 @@ export default function ManualBuyBox({ state, onBuy, buyBusy, buyNotice }) {
 
   return (
     <div className="at-manual-buy">
-      <div className="at-k">직접 고른 청산 조건으로 {targetLabel}를 {limitText} 내 최대 수량으로 매수합니다.</div>
+      <div className="at-k">직접 고른 청산 조건으로 {targetLabel}를 {fixedQty != null ? `${limitText}(검증 모드)로` : `${limitText} 내 최대 수량으로`} 매수합니다.</div>
       <Collapsible title="청산 조건" summary={summary} warn={stopless || nErr > 0} badge={badge} storageKey="at-cond-open-buy">
         <RuleEditor
           rules={rules}

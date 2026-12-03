@@ -229,6 +229,34 @@ def effective_order_amount(setting: int | None) -> int:
     return max(ORDER_AMOUNT_MIN_KRW, min(int(setting), AUTO_TRADE_TOTAL_BUDGET_KRW))
 
 
+# Phase 5.146 — 수량 고정 모드의 허용 범위(주).
+ORDER_FIXED_QTY_MIN = 1
+ORDER_FIXED_QTY_MAX = 1000
+
+
+def size_auto_order(
+    price: float, amount_setting: int | None, fixed_qty: int | None, orderable_cash: int | None
+) -> tuple[int, int]:
+    """자동/수동 진입 매수 수량과 예산 가드(check_entry_budget)에 넘길 한도를 함께 산출한다(순수 함수).
+
+    - 금액 모드(fixed_qty None): 기존 동작 그대로 — 한도 = effective_order_amount(설정값).
+    - 수량 고정 모드: 금액 설정은 무시하고, 고정 주수와 (주문캡·누적예산·주문가능금액으로 산출한 수량) 중 작은 쪽.
+      현금·하드 캡은 그대로 적용되므로 고정 수량이 이를 넘어설 수 없다. 가드 한도는 누적 예산 전액."""
+    if fixed_qty is None:
+        budget = effective_order_amount(amount_setting)
+        return compute_order_qty(price, MAX_ORDER_NOTIONAL_KRW, budget, orderable_cash), budget
+    budget = AUTO_TRADE_TOTAL_BUDGET_KRW
+    capped = compute_order_qty(price, MAX_ORDER_NOTIONAL_KRW, budget, orderable_cash)
+    return min(int(fixed_qty), capped), budget
+
+
+def sizing_mode_text(amount_setting: int | None, fixed_qty: int | None) -> str:
+    """로그·화면용 수량 규칙 설명."""
+    if fixed_qty is not None:
+        return f"수량 고정 모드 {int(fixed_qty)}주 고정"
+    return f"금액 모드 1회 매수 금액 {effective_order_amount(amount_setting):,}원"
+
+
 # 2026-08-21(PLAN.md §5.73, 사용자 지적 — "정보가 장황하기만 하지 유의미한
 # 정보를 제공한다고 생각하지는 않아") — 매매일지(`GET /api/auto-trade/log`)
 # 기본 보기에서 "실제로 주문이 체결된" 이벤트만 남기고 나머지(진입 시도가
@@ -952,9 +980,12 @@ async def _handle_idle(
                 orderable_cash = await client.get_orderable_cash()
             except Exception as e:  # noqa: BLE001 - 주문가능금액을 모르면 진입 보류(보수적)
                 block_note = f"주문가능금액 조회 실패({e})"
-            order_amount = effective_order_amount(getattr(state, "order_amount_krw", None))  # Phase 5.142
-            order_qty = compute_order_qty(
-                order_price, MAX_ORDER_NOTIONAL_KRW, order_amount, orderable_cash
+            # Phase 5.142/5.146 — 금액 모드 또는 수량 고정 모드(1주 검증)로 수량 산출.
+            order_qty, order_amount = size_auto_order(
+                order_price,
+                getattr(state, "order_amount_krw", None),
+                getattr(state, "order_fixed_qty", None),
+                orderable_cash,
             )
             if order_qty >= 1 and not check_entry_budget(
                 state.status, order_qty * order_price, order_amount, MAX_ORDER_NOTIONAL_KRW
@@ -988,7 +1019,7 @@ async def _handle_idle(
             price=order_price,
             reason=(
                 f"{decision['reason']} — 그러나 주문 수량 0주라 진입 보류: 지정가 {order_price}원, "
-                f"한도(주문캡 {MAX_ORDER_NOTIONAL_KRW}, 1회 매수 금액 {effective_order_amount(getattr(state, 'order_amount_krw', None))}), "
+                f"한도(주문캡 {MAX_ORDER_NOTIONAL_KRW}, {sizing_mode_text(getattr(state, 'order_amount_krw', None), getattr(state, 'order_fixed_qty', None))}), "
                 f"주문가능금액 {orderable_cash}원" + (f" / {block_note}" if block_note else "")
             ),
             signal_snapshot=signal_snapshot,

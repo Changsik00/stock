@@ -66,6 +66,7 @@ from .auto_trader import (
     _settle_sell_fill,
     effective_order_amount,
 )
+from ..routers.stocks import _warm_stock_intraday
 
 logger = logging.getLogger(__name__)
 
@@ -244,7 +245,21 @@ async def set_enabled(session: AsyncSession, enabled: bool, now: dt.datetime | N
 async def auto_reserve_krw(session: AsyncSession) -> int:
     """자동매매가 1회 매수용으로 비워 두는 돈 — 읽기 전용(``AutoTradeState``를 바꾸지 않는다)."""
     row = await session.get(AutoTradeState, STATE_ID)
-    return effective_order_amount(getattr(row, "order_amount_krw", None) if row is not None else None)
+    amount = effective_order_amount(getattr(row, "order_amount_krw", None) if row is not None else None)
+    fixed = getattr(row, "order_fixed_qty", None) if row is not None else None
+    if fixed is None:
+        return amount
+    # Phase 5.146 — 수량 고정 모드(검증 기간): 비워 둘 돈 = 고정 주수 × 0167A0 최근 1분봉 종가(캐시).
+    # 시세를 못 얻으면 금액 모드 값으로 대체한다(보수적으로 더 많이 비워 둠).
+    try:
+        intraday = await _warm_stock_intraday(TARGET_CODE, 1)
+        bars = intraday.get("bars") if intraday else None
+        price = float(bars[-1]["close"]) if bars else 0.0
+    except Exception:  # noqa: BLE001 - 시세 실패는 대체값으로
+        return amount
+    if price <= 0:
+        return amount
+    return int(math.ceil(int(fixed) * price))
 
 
 async def used_today(session: AsyncSession, now: dt.datetime) -> int:
