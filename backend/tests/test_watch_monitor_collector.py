@@ -9,6 +9,7 @@ import pytest
 from sqlalchemy import delete, func, select
 
 from app.collectors import watch_monitor
+from app.quant.watch_alerts import telegram_text
 from app.db import async_session_factory, engine
 from app.models import AlertEvent, Stock, StockOhlcv, WatchItem
 from tests.watch_helpers import HOLIDAY, SAT, WED, at, reset_tables
@@ -156,7 +157,7 @@ async def test_alert_persisted_and_sent():
     assert r["alerts"] == 1 and [a.kind for a in rows] == ["target_up"]
     assert rows[0].code == "T00001" and float(rows[0].price) == 10500.0 and rows[0].read is False
     assert "목표가" in rows[0].message and json.loads(rows[0].detail)["key"] == "target_up"
-    assert sent.texts == [f"[모니터] {rows[0].message}"]
+    assert sent.texts == [telegram_text(rows[0].kind, rows[0].message, source="모니터")]
 
 
 async def test_restart_does_not_refire_once_per_day_alerts():

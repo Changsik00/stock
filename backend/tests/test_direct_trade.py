@@ -304,7 +304,7 @@ async def test_buy_full_fill(env):
     (al,) = await alerts("direct_buy")
     assert al.code == A and "10주 매수 체결" in al.message
     await direct_trader.drain()
-    assert any(t.startswith("[직접매매]") and "10주 매수 체결" in t for t in env.sent.texts)
+    assert any(("직접매매" in t.split("\n")[0]) and "10주 매수 체결" in t for t in env.sent.texts)
     assert env.sleeps == []  # 첫 조회에서 바로 확인 — 대기 없음
 
 

@@ -43,6 +43,7 @@ from ..quant.watch_alerts import (
     evaluate_bars,
     evaluate_holding,
     rebuild_state_from_events,
+    telegram_text,
 )
 
 logger = logging.getLogger(__name__)
@@ -334,7 +335,7 @@ async def run_watch_tick(
         session.add_all(new_rows)
         await session.commit()
         for r in new_rows:
-            _spawn_notify(send, f"[모니터] {r.message}")
+            _spawn_notify(send, telegram_text(r.kind, r.message, source="모니터"))
 
     # Phase 5.142 2단계 — 직접 매매 청산 감시(스위치 꺼짐이면 아무것도 안 한다). 실패해도 모니터 틱은 계속된다.
     try:

@@ -64,6 +64,37 @@ KIND_LABELS = {
     "holding_loss": "보유 수익률(손실)",
 }
 
+# 텔레그램 문구 앞 종류별 이모지(2026-12-03 사용자 요청 — 메시지가 비슷해 구분이 어렵다). 종류마다 서로 달라야 한다.
+KIND_EMOJI = {
+    # 긍정 시그널(사용자 지정 세트: 🚀 🌟 🎉 👍 🔥)
+    "surge": "🚀",
+    "new_high_52w": "🌟",
+    "holding_profit": "🎉",
+    "direct_buy": "👍",
+    "ma_golden": "🔥",
+    # 부정 시그널(사용자 지정 세트: ⚠️ 💀 💥 🚨)
+    "ma_dead": "⚠️",
+    "new_low_52w": "💀",
+    "plunge": "💥",
+    "holding_loss": "🚨",
+    # 중립(방향이 상황마다 다르거나 사실 통지)
+    "target_up": "⬆️",
+    "target_down": "⬇️",
+    "fast_move": "⚡",
+    "limit_near": "📢",
+    "volume_spike": "📊",
+    "direct_sell": "💵",
+    "direct_fail": "❌",
+}
+_EXTRA_LABELS = {"direct_buy": "직접 매수", "direct_sell": "직접 매도", "direct_fail": "직접 매매 실패"}
+
+
+def telegram_text(kind: str, message: str, source: str) -> str:
+    """텔레그램 본문: 첫 줄 '이모지 종류 · 출처', 둘째 줄 메시지. 모르는 종류는 🔔."""
+    emoji = KIND_EMOJI.get(kind, "🔔")
+    label = KIND_LABELS.get(kind) or _EXTRA_LABELS.get(kind) or kind
+    return f"{emoji} {label} · {source}\n{message}"
+
 
 def _aware(now: dt.datetime) -> dt.datetime:
     return now if now.tzinfo else now.replace(tzinfo=KST)

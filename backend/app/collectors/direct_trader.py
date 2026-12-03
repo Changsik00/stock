@@ -56,6 +56,7 @@ from ..models import (
 from ..notify.telegram import send_telegram
 from ..quant import exit_rules as exit_rules_mod
 from ..quant.auto_trade_rules import krx_tick_size
+from ..quant.watch_alerts import telegram_text
 from .auto_trader import (
     STATE_ID,
     TARGET_CODE,
@@ -446,7 +447,7 @@ async def _record(
         )
     await session.commit()
     if alert_kind:
-        _spawn_send(send, f"[직접매매] {alert_msg or reason}")
+        _spawn_send(send, telegram_text(alert_kind, alert_msg or reason, source="직접매매"))
 
 
 # ------------------------------------------------------------------ 체결 대기
