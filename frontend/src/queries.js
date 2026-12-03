@@ -26,6 +26,7 @@ import {
   fetchIndexTilesLive,
   fetchMacroSeries,
   fetchMonitorAlerts,
+  fetchMonitorHoldings,
   fetchMonitorWatchlist,
   fetchMarketIntraday,
   fetchMarketSeries,
@@ -330,6 +331,13 @@ export const useMonitorWatchlist = () =>
   useQuery({
     queryKey: ['monitor', 'watchlist'],
     queryFn: () => fetchMonitorWatchlist(),
+    refetchInterval: MONITOR_POLL,
+    staleTime: 5_000,
+  })
+export const useMonitorHoldings = () =>
+  useQuery({
+    queryKey: ['monitor', 'holdings'],
+    queryFn: () => fetchMonitorHoldings(),
     refetchInterval: MONITOR_POLL,
     staleTime: 5_000,
   })

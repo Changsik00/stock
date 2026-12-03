@@ -863,5 +863,6 @@ export const patchMonitorWatch = (code, body) =>
 export const deleteMonitorWatch = (code) =>
   monitorJson('DELETE', `/api/monitor/watchlist/${encodeURIComponent(code)}`)
 // GET -> { items: [{id,ts,code,name,kind,message,price,read}], unread_count } 최신순
+export const fetchMonitorHoldings = () => getJson('/api/monitor/holdings')
 export const fetchMonitorAlerts = (limit = 50) => getJson(`/api/monitor/alerts?limit=${limit}`)
 export const markMonitorAlertsRead = (body) => monitorJson('POST', '/api/monitor/alerts/read', body)

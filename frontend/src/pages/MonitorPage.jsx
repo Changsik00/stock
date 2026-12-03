@@ -4,9 +4,9 @@ import { addMonitorWatch, deleteMonitorWatch, markMonitorAlertsRead, patchMonito
 import Modal from '../components/Modal'
 import StockDetailModal from '../components/StockDetailModal'
 import StockSearch from '../components/StockSearch'
-import { useMonitorAlerts, useMonitorWatchlist } from '../queries'
+import { useMonitorAlerts, useMonitorHoldings, useMonitorWatchlist } from '../queries'
 
-// 모니터 탭(PLAN.md Phase 5.141 1단계) — 관심 종목 시세(서버 10초 루프) + 알림함. 주문 기능 없음.
+// 모니터 탭(PLAN.md Phase 5.141 1~2단계) — 관심 종목 시세(서버 10초 루프) + 1분봉 상태 + 보유 종목 + 알림함. 주문 기능 없음.
 // 알림 판정은 서버가 한다(quant/watch_alerts.py). 이 화면은 표시·편집·브라우저 알림만 맡는다.
 
 const NOTIFY_KEY = 'monitor.notify'
@@ -26,6 +26,11 @@ const KIND = {
   limit_near: { label: '상·하한가 근접' },
   new_high_52w: { label: '52주 신고가', dir: 'up' },
   new_low_52w: { label: '52주 신저가', dir: 'down' },
+  volume_spike: { label: '거래량 급증' },
+  ma_golden: { label: '골든크로스 1분', dir: 'up' },
+  ma_dead: { label: '데드크로스 1분', dir: 'down' },
+  holding_profit: { label: '보유 수익률', dir: 'up' },
+  holding_loss: { label: '보유 수익률', dir: 'down' },
 }
 
 function kstTime(iso) {
@@ -118,6 +123,18 @@ function WatchRow({ item, onOpen, onPatch, onRemove }) {
       <div className="mon-cell" role="cell" data-label="체결강도">
         {item.cntr_str == null ? <span className="mon-na">-</span> : `${item.cntr_str.toFixed(1)}%`}
       </div>
+      <div className="mon-cell mon-bar" role="cell" data-label="1분봉">
+        {item.bars_1m ? (
+          <>
+            <span>{item.bars_1m.bar_time}</span>
+            <span className="mon-bar-ratio">
+              {item.bars_1m.vol_ratio == null ? '-' : `거래량 ${item.bars_1m.vol_ratio.toFixed(1)}배`}
+            </span>
+          </>
+        ) : (
+          <span className="mon-na">-</span>
+        )}
+      </div>
       <div className="mon-cell mon-targets" role="cell">
         <TargetInput label="위" value={item.target_up} onSave={(v) => onPatch(item.code, { target_up: v })} />
         <TargetInput label="아래" value={item.target_down} onSave={(v) => onPatch(item.code, { target_down: v })} />
@@ -133,6 +150,65 @@ function WatchRow({ item, onOpen, onPatch, onRemove }) {
         </button>
       </div>
     </div>
+  )
+}
+
+function HoldingsSection({ q }) {
+  const items = q.data?.items || []
+  const at = kstTime(q.data?.fetched_at)
+  return (
+    <>
+      <div className="mon-inbox-head">
+        <h2 className="mt-title">
+          보유 종목 <span className="narr-meta">{q.data ? items.length : ''}</span>
+        </h2>
+        {q.data && at && (
+          <span className={`mon-hold-at ${q.data.stale ? 'stale' : ''}`}>
+            {q.data.stale ? `조회 지연 · ${at} 기준` : `${q.data.poll_sec}초마다 조회 · ${at} 기준`}
+          </span>
+        )}
+      </div>
+      {q.isPending ? (
+        <div className="mt-skel mon-skel-hold" role="status" aria-busy="true" aria-label="불러오는 중" />
+      ) : q.isError ? (
+        <div className="mon-error" role="alert">
+          보유 종목을 불러오지 못했습니다
+          <button type="button" className="btn btn-sm" onClick={() => q.refetch()}>다시 시도</button>
+        </div>
+      ) : items.length === 0 ? (
+        <div className="mon-empty">
+          {at ? '보유 종목 없음' : '보유 종목 없음 — 장중(09:00~15:30)에 계좌를 조회하면 표시됩니다'}
+        </div>
+      ) : (
+        <div className="mon-list" role="table" aria-label="보유 종목">
+          <div className="mon-row mon-hold-row mon-row-head" role="row">
+            <div className="mon-cell" role="columnheader">종목</div>
+            <div className="mon-cell" role="columnheader">수량</div>
+            <div className="mon-cell" role="columnheader">평균단가</div>
+            <div className="mon-cell" role="columnheader">현재가</div>
+            <div className="mon-cell" role="columnheader">수익률</div>
+          </div>
+          {items.map((h) => (
+            <div className="mon-row mon-hold-row" role="row" key={h.code}>
+              <div className="mon-cell mon-name" role="cell">
+                <span className="mon-name-text">{h.name || h.code}</span>
+                <span className="mon-code">{h.code}</span>
+              </div>
+              <div className="mon-cell" role="cell" data-label="수량">{priceFmt.format(h.qty)}주</div>
+              <div className="mon-cell" role="cell" data-label="평균단가">
+                {h.avg_price == null ? <span className="mon-na">-</span> : priceFmt.format(h.avg_price)}
+              </div>
+              <div className="mon-cell" role="cell" data-label="현재가">
+                {h.cur_price == null ? <span className="mon-na">-</span> : priceFmt.format(h.cur_price)}
+              </div>
+              <div className="mon-cell mon-hold-pnl" role="cell" data-label="수익률">
+                <Delta value={h.pnl_pct} />
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </>
   )
 }
 
@@ -158,6 +234,7 @@ export default function MonitorPage() {
   const qc = useQueryClient()
   const watchQ = useMonitorWatchlist()
   const alertsQ = useMonitorAlerts()
+  const holdQ = useMonitorHoldings()
   const [error, setError] = useState('')
   const [stockModal, setStockModal] = useState(null)
   const [notifyOn, setNotifyOn] = useState(
@@ -273,6 +350,7 @@ export default function MonitorPage() {
             <div className="mon-cell" role="columnheader">5분</div>
             <div className="mon-cell" role="columnheader">거래대금</div>
             <div className="mon-cell" role="columnheader">체결강도</div>
+            <div className="mon-cell" role="columnheader">1분봉</div>
             <div className="mon-cell" role="columnheader">목표가</div>
             <div className="mon-cell" role="columnheader" />
           </div>
@@ -281,6 +359,8 @@ export default function MonitorPage() {
           ))}
         </div>
       )}
+
+      <HoldingsSection q={holdQ} />
 
       <div className="mon-inbox-head">
         <h2 className="mt-title">
@@ -313,8 +393,9 @@ export default function MonitorPage() {
 
       <p className="mon-foot">
         알림 규칙: 목표가 교차(위·아래) · 전일 대비 ±3%, ±5%는 종목마다 하루 한 번씩 · 최근 5분 ±1.5% · 상·하한가 근접
-        (상한가의 97%, 하한가의 103%) · 52주 신고가·신저가(일봉이 120거래일 이상 쌓인 종목만). 같은 종류의 알림은 10분
-        안에 반복하지 않습니다. 텔레그램은 서버에 봇 설정이 있을 때만 전송됩니다. 참고용이며 매매 신호가 아닙니다.
+        (상한가의 97%, 하한가의 103%) · 52주 신고가·신저가(일봉이 120거래일 이상 쌓인 종목만) · 1분봉 거래량 급증(직전 20봉 대비 z 3 이상이면서 봉 거래대금 5억 이상·오늘 1분봉 중앙값의 3배 이상) · 5/20 골든·데드크로스는 3봉 안에 거래량 1.5배·거래대금 5억·20분선 대비 0.2% 이격이 확인될 때만(완성된 1분봉 21개부터, 장 시작 약 20분 뒤부터) · 보유 종목
+        수익률 +3%, +5%, +10% 또는 −3%, −5%를 넘을 때(종목·단계마다 하루 한 번, 관심 종목이 아니어도 알림). 같은
+        종류의 알림은 10분 안에 반복하지 않습니다. 1분봉은 종목당 약 1분마다 확인합니다. 텔레그램은 서버에 봇 설정이 있을 때만 전송됩니다. 참고용이며 매매 신호가 아닙니다.
       </p>
 
       <Modal

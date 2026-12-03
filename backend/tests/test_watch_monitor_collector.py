@@ -32,6 +32,15 @@ async def _setup():
     await engine.dispose()
 
 
+@pytest.fixture(autouse=True)
+def _no_real_bars(monkeypatch):
+    """1단계 테스트는 1분봉과 무관 — 실제 키움(ka10080)으로 나가지 않게 빈 봉 소스로 대체(외부 소스 가짜)."""
+    async def empty(code):
+        return {"bars": []}
+
+    monkeypatch.setattr(watch_monitor, "_default_bars_source", empty)
+
+
 def quote(code="T00001", price=10000.0, flu=0.0, **kw):
     q = {"code": code, "name": "x", "price": price, "base_price": 10000.0, "change": 0.0, "flu_rt": flu,
          "volume": 1000, "trde_prica": 5000.0, "cntr_str": 100.0, "open": price, "high": price, "low": price,
@@ -47,6 +56,15 @@ class FakeKiwoom:
         self.responses = list(responses or [])
         self.error = error
         self.calls: list[list[str]] = []
+        self.holdings: list[dict] = []  # 2단계: get_account_holdings 응답
+        self.holdings_error: Exception | None = None
+        self.holding_calls = 0
+
+    async def get_account_holdings(self):
+        self.holding_calls += 1
+        if self.holdings_error:
+            raise self.holdings_error
+        return self.holdings
 
     def __call__(self):
         return self

@@ -1637,6 +1637,17 @@ class KiwoomClient:
                 raise ValueError(f"kt00018 rmnd_qty 파싱 실패: {raw_qty!r}") from e
         return 0
 
+    async def get_account_holdings(self) -> list[dict[str, Any]]:
+        """계좌 보유 종목 전체(kt00018) — **읽기전용**(Phase 5.141 2단계, 모니터 탭 보유 수익률 알림용).
+
+        요청 body·`acnt_evlt_remn_indv_tot` 필드명은 `get_account_holdings_qty` docstring의 2026-08-26/27
+        실호출 확정값과 같다(필드명은 `test_get_account_holdings_qty_matches_real_captured_response`가
+        고정한 실응답 기준). 2026-12-03 실호출은 보유 0건이라 행 필드는 재확인하지 못했다.
+        """
+        body = {"qry_tp": "1", "dmst_stex_tp": "KRX"}
+        data, _ = await self.call_tr("kt00018", body)
+        return parse_account_holdings(data)
+
 
 # -- ka10080/ka20005 공통 분봉 응답 파싱 -------------------------------------------
 
@@ -1852,6 +1863,51 @@ def parse_watch_quotes(data: dict[str, Any]) -> list[dict[str, Any]]:
                 "lst": _watch_num(r.get("lst_pric")),
                 "cntr_tm": str(r.get("cntr_tm") or "").strip() or None,
                 "date": str(r.get("dt") or "").strip() or None,
+            }
+        )
+    return out
+
+
+def _hold_num(raw: Any) -> float | None:
+    """kt00018 숫자 문자열 파싱 — 앞자리 0 채움("000000017675")·부호("+1.2"/"-1.2")·빈 문자열(None) 처리."""
+    if raw is None:
+        return None
+    t = str(raw).strip().replace(",", "")
+    if not t:
+        return None
+    try:
+        return float(t)
+    except ValueError:
+        return None
+
+
+def parse_account_holdings(data: dict[str, Any]) -> list[dict[str, Any]]:
+    """kt00018 응답 -> 보유 종목 리스트(순수 함수).
+
+    반환 키: code("A" 접두 제거), name, qty(rmnd_qty), avg_price(pur_pric, 1주당 매입가),
+    cur_price(cur_prc, 부호 제거), pnl_pct(prft_rt 부호 유지 %). 수량이 0 이하이거나 코드가 없는 행은 버린다.
+    prft_rt가 비면 매입가·현재가로 계산한다(둘 다 있을 때만, 아니면 None)."""
+    out: list[dict[str, Any]] = []
+    for r in (data or {}).get("acnt_evlt_remn_indv_tot") or []:
+        raw_cd = str(r.get("stk_cd") or "").strip()
+        code = raw_cd[1:] if raw_cd.startswith("A") else raw_cd
+        qty = _hold_num(r.get("rmnd_qty"))
+        if not code or qty is None or qty <= 0:
+            continue
+        avg = _hold_num(r.get("pur_pric"))
+        cur = _hold_num(r.get("cur_prc"))
+        cur = abs(cur) if cur is not None else None
+        pnl = _hold_num(r.get("prft_rt"))
+        if pnl is None and avg and cur:
+            pnl = (cur - avg) / avg * 100.0
+        out.append(
+            {
+                "code": code,
+                "name": str(r.get("stk_nm") or "").strip(),
+                "qty": int(qty),
+                "avg_price": avg,
+                "cur_price": cur,
+                "pnl_pct": pnl,
             }
         )
     return out

@@ -11,6 +11,12 @@
 - 52주 고저는 ``stock_ohlcv``(오늘 제외 최근 365일, 고가/저가가 있는 거래일 120일 이상)에서 하루 한 번 계산해 캐시.
   일봉이 없거나 모자라면 신고가·신저가 판정을 건너뛴다(수집 대상 ``watchlist``에 없는 종목은 일봉이 없을 수 있다).
 - 키움 오류는 경고 로그만 남기고 이번 틱을 건너뛴다(예외를 밖으로 내지 않는다).
+- **2단계(1분봉·보유)**: 같은 틱에서 ① 1분봉 알림(거래량 급증·5/20 이평 교차) — ka10080은 자동매매(1회/분)·지수 분봉
+  잡과 버킷을 공유하므로 틱당 최대 ``BARS_PER_TICK``(4)종목만, 마지막 실호출이 오래된 종목부터 라운드로빈으로 읽는다
+  (20종목 ≈ 60초에 한 바퀴, 분당 최대 24회). 종목당 최소 ``BAR_MIN_GAP_SEC``(55초) 간격이고, 데이터는
+  ``routers.stocks._warm_stock_intraday``(60초 캐시, 자동매매와 같은 소스)라 캐시 적중은 API 비용이 없다.
+  ② 보유 종목 수익률 — kt00018(읽기 전용) ``HOLDINGS_POLL_SEC``(60)초마다 1회. 보유 종목은 관심 목록에 없어도 알린다.
+  1분봉·보유 오류는 해당 종목/틱만 건너뛴다. **주문은 일절 내지 않는다.**
 - 텔레그램은 백그라운드 태스크로 보낸다(타임아웃 5초) — 틱을 막지 않는다.
 """
 
@@ -29,7 +35,14 @@ from ..clients.kiwoom import KiwoomClient
 from ..freshness import KST, is_trading_day
 from ..models import AlertEvent, WatchItem
 from ..notify.telegram import send_telegram
-from ..quant.watch_alerts import change_5m_pct, evaluate, rebuild_state_from_events
+from ..quant.watch_alerts import (
+    bar_status,
+    change_5m_pct,
+    evaluate,
+    evaluate_bars,
+    evaluate_holding,
+    rebuild_state_from_events,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +50,10 @@ MAX_WATCH_ITEMS = 20
 SESSION_START = dt.time(9, 0, 0)
 SESSION_END = dt.time(15, 30, 59)
 MIN_52W_DAYS = 120
+BARS_PER_TICK = 4  # 틱(10초)당 1분봉을 읽는 최대 종목 수 — ka10080 공유 버킷 보호
+BAR_MIN_GAP_SEC = 55  # 같은 종목 1분봉 실호출 최소 간격(캐시 TTL 60초보다 약간 짧게, 틱 지터 흡수)
+HOLDINGS_POLL_SEC = 60
+HOLDINGS_POLL_TOLERANCE_SEC = 2  # 스케줄러 지터로 60초가 59.98초가 돼도 한 틱 밀리지 않게
 
 # ---- 인메모리 상태 (이 프로세스 한정) ----
 _QUOTES: dict[str, dict] = {}  # code -> 시세 dict(+ change_5m)
@@ -45,11 +62,23 @@ _STATES: dict[str, dict] = {}
 _REBUILT_DAY: dt.date | None = None
 _HL52: dict = {"day": None, "data": {}}  # data: code -> (hi, lo) | None
 _pending: set[asyncio.Task] = set()
+# 2단계 상태
+_BARS_INFO: dict[str, dict] = {}  # code -> {"bar_time","vol_ratio","zscore","n_bars","evaluated_at"}
+_BAR_FETCHED: dict[str, dt.datetime] = {}  # code -> 마지막 1분봉 실호출(시도) 시각
+_BAR_CACHED_AT: dict[str, str] = {}  # code -> 마지막으로 본 intraday payload의 cached_at(캐시 적중 판별)
+_HOLDINGS: dict = {"items": [], "fetched_at": None}
+_HOLD_LAST_POLL: dt.datetime | None = None
+_EPOCH = dt.datetime(2000, 1, 1, tzinfo=KST)  # 정렬용 '아주 오래전'
 
 
 def reset_memory() -> None:
     """인메모리 상태 초기화 — 프로세스 재시작 재현(테스트)용."""
-    global _FETCHED_AT, _REBUILT_DAY
+    global _FETCHED_AT, _REBUILT_DAY, _HOLD_LAST_POLL
+    _BARS_INFO.clear()
+    _BAR_FETCHED.clear()
+    _BAR_CACHED_AT.clear()
+    _HOLDINGS.update({"items": [], "fetched_at": None})
+    _HOLD_LAST_POLL = None
     _QUOTES.clear()
     _STATES.clear()
     _HL52.update({"day": None, "data": {}})
@@ -59,6 +88,20 @@ def reset_memory() -> None:
 
 def get_cache() -> tuple[dict[str, dict], dt.datetime | None]:
     return _QUOTES, _FETCHED_AT
+
+
+def get_bars_info() -> dict[str, dict]:
+    return _BARS_INFO
+
+
+def get_holdings() -> dict:
+    return _HOLDINGS
+
+
+def forget_code(code: str) -> None:
+    """관심 종목 삭제 시 그 종목의 인메모리 상태를 지운다."""
+    for d in (_QUOTES, _STATES, _BARS_INFO, _BAR_FETCHED, _BAR_CACHED_AT):
+        d.pop(code, None)
 
 
 async def drain_notifications() -> None:
@@ -118,11 +161,97 @@ def _spawn_notify(send: Callable, text_: str) -> None:
     task.add_done_callback(_pending.discard)
 
 
+async def _default_bars_source(code: str) -> dict:
+    """자동매매와 같은 1분봉 소스(60초 캐시된 ka10080). 라우터 모듈은 순환 import를 피하려고 호출 시점에 가져온다."""
+    from ..routers.stocks import _warm_stock_intraday
+
+    return await _warm_stock_intraday(code, 1)
+
+
+def _parse_cached_at(payload: dict) -> dt.datetime | None:
+    raw = payload.get("cached_at")
+    if not raw:
+        return None
+    try:
+        t = dt.datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
+
+
+def _event_row(now: dt.datetime, code: str, name: str, a: dict) -> AlertEvent:
+    return AlertEvent(
+        ts=now, code=code, name=name, kind=a["kind"], message=a["message"],
+        price=a["price"], detail=json.dumps(a["detail"], ensure_ascii=False), read=False,
+    )
+
+
+async def _run_bars(items: list[WatchItem], now: dt.datetime, bars_source: Callable) -> list[AlertEvent]:
+    """1분봉 알림 — 틱당 최대 BARS_PER_TICK종목, 실호출이 오래된 종목부터(없으면 먼저). 종목별 오류는 그 종목만 건너뛴다."""
+    eligible = [
+        it for it in items
+        if it.code not in _BAR_FETCHED or (now - _BAR_FETCHED[it.code]).total_seconds() >= BAR_MIN_GAP_SEC
+    ]
+    eligible.sort(key=lambda it: _BAR_FETCHED.get(it.code, _EPOCH))
+    rows: list[AlertEvent] = []
+    for it in eligible[:BARS_PER_TICK]:
+        try:
+            payload = await bars_source(it.code)
+        except Exception as e:  # noqa: BLE001 - 429·네트워크·502 모두 이 종목만 건너뛴다
+            _BAR_FETCHED[it.code] = now  # 실패해도 간격을 둔다(오류 중인 소스를 두드리지 않음)
+            logger.warning("watch-monitor: %s 1분봉 조회 실패, 건너뜀: %s", it.code, e)
+            continue
+        cached_at_raw = payload.get("cached_at")
+        if cached_at_raw is None or _BAR_CACHED_AT.get(it.code) != cached_at_raw:
+            _BAR_FETCHED[it.code] = now  # 새로 받은 데이터 — 캐시 적중이면 갱신하지 않아 다음 틱에 다시 시도한다
+        _BAR_CACHED_AT[it.code] = cached_at_raw
+        bars = payload.get("bars") or []
+        as_of = _parse_cached_at(payload) or now
+        try:
+            alerts, new_state = evaluate_bars(_STATES.get(it.code), it.name, bars, now, as_of)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("watch-monitor: %s 1분봉 판정 실패, 건너뜀: %s", it.code, e)
+            continue
+        _STATES[it.code] = new_state
+        info = bar_status(bars, now, as_of)
+        if info:
+            _BARS_INFO[it.code] = {**info, "evaluated_at": now}
+        for a in alerts:
+            rows.append(_event_row(now, it.code, it.name, a))
+    return rows
+
+
+async def _run_holdings(now: dt.datetime, client_factory: Callable) -> list[AlertEvent]:
+    """보유 종목(kt00018, 읽기 전용)을 60초마다 읽어 수익률 단계 알림을 낸다. 오류 시 이전 캐시 유지."""
+    global _HOLD_LAST_POLL
+    if _HOLD_LAST_POLL is not None and (
+        (now - _HOLD_LAST_POLL).total_seconds() < HOLDINGS_POLL_SEC - HOLDINGS_POLL_TOLERANCE_SEC
+    ):
+        return []
+    _HOLD_LAST_POLL = now  # 실패해도 다음 호출은 1분 뒤
+    try:
+        async with client_factory() as client:
+            holdings = await client.get_account_holdings()
+    except Exception as e:  # noqa: BLE001
+        logger.warning("watch-monitor: 보유 종목 조회 실패, 이전 값 유지: %s", e)
+        return []
+    _HOLDINGS["items"] = holdings
+    _HOLDINGS["fetched_at"] = now
+    rows: list[AlertEvent] = []
+    for h in holdings:
+        alerts, st = evaluate_holding(_STATES.get(h["code"]), h, now)
+        _STATES[h["code"]] = st
+        for a in alerts:
+            rows.append(_event_row(now, h["code"], h["name"], a))
+    return rows
+
+
 async def run_watch_tick(
     session: AsyncSession,
     client_factory: Callable = KiwoomClient,
     now: dt.datetime | None = None,
     send: Callable = send_telegram,
+    bars_source: Callable | None = None,
 ) -> dict:
     """한 틱. 반환: {"ran": bool, "reason": str|None, "alerts": int} (테스트·로그용)."""
     global _FETCHED_AT
@@ -130,57 +259,59 @@ async def run_watch_tick(
     now = now.astimezone(KST) if now.tzinfo else now.replace(tzinfo=KST)
     if not in_session(now):
         return {"ran": False, "reason": "closed", "alerts": 0}
+    bars_source = bars_source or _default_bars_source
 
     items = (
         await session.execute(select(WatchItem).order_by(WatchItem.sort_order, WatchItem.created_at))
-    ).scalars().all()
-    if not items:
-        return {"ran": False, "reason": "no_items", "alerts": 0}
-    items = items[:MAX_WATCH_ITEMS]
+    ).scalars().all()[:MAX_WATCH_ITEMS]
     codes = [i.code for i in items]
-
-    try:
-        async with client_factory() as client:
-            quotes = await client.get_watch_quotes(codes)
-    except Exception as e:  # noqa: BLE001 - 인증·네트워크·TR 오류 모두 이번 틱만 건너뛴다
-        logger.warning("watch-monitor: 시세 조회 실패, 이번 틱 건너뜀: %s", e)
-        return {"ran": False, "reason": "kiwoom_error", "alerts": 0}
-
     day = now.date()
-    await _rebuild_if_needed(session, day)
-    await _load_52w(session, codes, day)
-
-    by_code = {q["code"]: q for q in quotes}
     new_rows: list[AlertEvent] = []
-    for it in items:
-        q = by_code.get(it.code)
-        if q is None:
-            continue
-        item = {
-            "name": it.name,
-            "target_up": float(it.target_up) if it.target_up is not None else None,
-            "target_down": float(it.target_down) if it.target_down is not None else None,
-        }
-        hl = _HL52["data"].get(it.code)
-        alerts, new_state = evaluate(
-            _STATES.get(it.code), q, item, hl[0] if hl else None, hl[1] if hl else None, now
-        )
-        _STATES[it.code] = new_state
-        # 직전 표본들 기준 5분 변화(방금 넣은 현재 표본 제외) — 화면용
-        q = {**q, "change_5m": change_5m_pct(new_state["samples"][:-1], now, q["price"])}
-        _QUOTES[it.code] = q
-        for a in alerts:
-            new_rows.append(
-                AlertEvent(
-                    ts=now, code=it.code, name=it.name, kind=a["kind"], message=a["message"],
-                    price=a["price"], detail=json.dumps(a["detail"], ensure_ascii=False), read=False,
-                )
+    ran, reason = bool(items), None if items else "no_items"
+
+    quotes: list[dict] = []
+    if items:
+        try:
+            async with client_factory() as client:
+                quotes = await client.get_watch_quotes(codes)
+        except Exception as e:  # noqa: BLE001 - 인증·네트워크·TR 오류 모두 이번 틱의 시세만 건너뛴다
+            logger.warning("watch-monitor: 시세 조회 실패, 이번 틱 건너뜀: %s", e)
+            ran, reason = False, "kiwoom_error"
+
+    await _rebuild_if_needed(session, day)
+
+    if items and ran:
+        await _load_52w(session, codes, day)
+        by_code = {q["code"]: q for q in quotes}
+        for it in items:
+            q = by_code.get(it.code)
+            if q is None:
+                continue
+            item = {
+                "name": it.name,
+                "target_up": float(it.target_up) if it.target_up is not None else None,
+                "target_down": float(it.target_down) if it.target_down is not None else None,
+            }
+            hl = _HL52["data"].get(it.code)
+            alerts, new_state = evaluate(
+                _STATES.get(it.code), q, item, hl[0] if hl else None, hl[1] if hl else None, now
             )
-    _FETCHED_AT = now
+            _STATES[it.code] = new_state
+            # 직전 표본들 기준 5분 변화(방금 넣은 현재 표본 제외) — 화면용
+            q = {**q, "change_5m": change_5m_pct(new_state["samples"][:-1], now, q["price"])}
+            _QUOTES[it.code] = q
+            for a in alerts:
+                new_rows.append(_event_row(now, it.code, it.name, a))
+        _FETCHED_AT = now
+
+    # 2단계 — 시세 실패와 무관하게 1분봉·보유를 각각 시도(서로 독립)
+    if items:
+        new_rows += await _run_bars(items, now, bars_source)
+    new_rows += await _run_holdings(now, client_factory)
 
     if new_rows:
         session.add_all(new_rows)
         await session.commit()
         for r in new_rows:
             _spawn_notify(send, f"[모니터] {r.message}")
-    return {"ran": True, "reason": None, "alerts": len(new_rows)}
+    return {"ran": ran, "reason": reason, "alerts": len(new_rows)}

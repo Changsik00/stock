@@ -1,4 +1,4 @@
-"""모니터 탭 API (PLAN.md Phase 5.141 1단계 — 표시·알림만, 주문 없음).
+"""모니터 탭 API (PLAN.md Phase 5.141 1~2단계 — 표시·알림만, 주문 없음). ``/holdings``는 2단계(보유 종목 캐시).
 
 - ``GET/POST /api/monitor/watchlist``, ``PATCH/DELETE /api/monitor/watchlist/{code}``: 관심 종목(최대 20).
   시세는 ``collectors/watch_monitor``의 인메모리 캐시(10초 루프가 채움)를 합쳐 돌려준다 — 이 라우터는 키움을 부르지 않는다.
@@ -23,6 +23,7 @@ from ..models import AlertEvent, Stock, WatchItem
 router = APIRouter(prefix="/api/monitor", tags=["monitor"])
 
 _LOOP = next(l for l in LIVE_LOOPS if l.key == "watch_monitor")
+_HOLD_LOOP = next(l for l in LIVE_LOOPS if l.key == "watch_holdings")
 
 
 class WatchAdd(BaseModel):
@@ -50,7 +51,21 @@ def _quote_time(cntr_tm: str | None) -> str | None:
     return None
 
 
-def _item_view(it: WatchItem, q: dict | None, stale: bool) -> dict:
+def _bars_view(info: dict | None) -> dict | None:
+    """1분봉 알림 판정 상태(화면용) — 마지막으로 판정한 완성 봉 시각과 그 봉 거래량/직전 20봉 평균 배수."""
+    if not info:
+        return None
+    ev = info.get("evaluated_at")
+    return {
+        "bar_time": info.get("bar_time"),
+        "vol_ratio": info.get("vol_ratio"),
+        "zscore": info.get("zscore"),
+        "n_bars": info.get("n_bars"),
+        "evaluated_at": ev.astimezone(KST).isoformat() if ev else None,
+    }
+
+
+def _item_view(it: WatchItem, q: dict | None, stale: bool, bars: dict | None = None) -> dict:
     q = q or {}
     return {
         "code": it.code,
@@ -71,6 +86,7 @@ def _item_view(it: WatchItem, q: dict | None, stale: bool) -> dict:
         "lst": q.get("lst"),
         "quote_time": _quote_time(q.get("cntr_tm")),
         "stale": stale or not q,
+        "bars_1m": _bars_view(bars),  # 2단계 추가 필드 — 없으면 null
     }
 
 
@@ -93,11 +109,12 @@ async def get_watchlist(session: AsyncSession = Depends(get_session)):
         await session.execute(select(WatchItem).order_by(WatchItem.sort_order, WatchItem.created_at))
     ).scalars().all()
     quotes, fetched_at = watch_monitor.get_cache()
+    bars = watch_monitor.get_bars_info()
     now = dt.datetime.now(KST)
     status = judge_live(_LOOP, now, fetched_at)
     stale = status != "ok"
     return {
-        "items": [_item_view(i, quotes.get(i.code), stale) for i in items],
+        "items": [_item_view(i, quotes.get(i.code), stale, bars.get(i.code)) for i in items],
         "count": len(items),
         "max": watch_monitor.MAX_WATCH_ITEMS,
         "fetched_at": fetched_at.astimezone(KST).isoformat() if fetched_at else None,
@@ -140,7 +157,7 @@ async def patch_watch(code: str, body: WatchPatch, session: AsyncSession = Depen
     await session.commit()
     await session.refresh(it)
     quotes, _ = watch_monitor.get_cache()
-    return _item_view(it, quotes.get(code), False)
+    return _item_view(it, quotes.get(code), False, watch_monitor.get_bars_info().get(code))
 
 
 @router.delete("/watchlist/{code}", status_code=204)
@@ -150,8 +167,28 @@ async def delete_watch(code: str, session: AsyncSession = Depends(get_session)):
         raise HTTPException(404, "관심 종목에 없습니다")
     await session.delete(it)
     await session.commit()
-    watch_monitor._QUOTES.pop(code, None)
-    watch_monitor._STATES.pop(code, None)
+    watch_monitor.forget_code(code)
+
+
+@router.get("/holdings")
+async def get_holdings():
+    """보유 종목(kt00018 마지막 조회 캐시, 60초 폴링) — 이 라우터는 키움을 부르지 않는다. 읽기 전용."""
+    h = watch_monitor.get_holdings()
+    fetched_at = h["fetched_at"]
+    return {
+        "items": [
+            {
+                "code": x["code"], "name": x["name"], "qty": x["qty"], "avg_price": x["avg_price"],
+                "cur_price": x["cur_price"], "pnl_pct": x["pnl_pct"],
+            }
+            for x in h["items"]
+        ],
+        "count": len(h["items"]),
+        "fetched_at": fetched_at.astimezone(KST).isoformat() if fetched_at else None,
+        "poll_sec": watch_monitor.HOLDINGS_POLL_SEC,
+        # 세션 중 마지막 성공이 오래됐으면 true — 화면이 값이 낡았음을 알린다(freshness 레지스트리 판정)
+        "stale": judge_live(_HOLD_LOOP, dt.datetime.now(KST), fetched_at) == "stale",
+    }
 
 
 @router.get("/alerts")

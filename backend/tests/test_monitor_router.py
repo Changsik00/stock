@@ -106,3 +106,46 @@ async def test_alerts_since_id_limit_and_read(api):
     assert r.json()["updated"] == 3
     assert (await api.get("/api/monitor/alerts")).json()["unread_count"] == 0
     assert (await api.post("/api/monitor/alerts/read", json={})).status_code == 422
+
+
+# ---------------------------------------------------------------- 2단계 (1분봉 상태·보유 종목)
+
+async def test_holdings_endpoint_shape_empty_and_filled(api):
+    import datetime as dt
+    from app.freshness import KST
+
+    body = (await api.get("/api/monitor/holdings")).json()
+    assert body["items"] == [] and body["count"] == 0 and body["fetched_at"] is None and body["poll_sec"] == 60
+    assert isinstance(body["stale"], bool)
+    now = dt.datetime(2026, 12, 2, 10, 0, 0, tzinfo=KST)
+    watch_monitor._HOLDINGS.update({
+        "items": [{"code": "0167A0", "name": "SOL", "qty": 3, "avg_price": 17605.0, "cur_price": 17675.0, "pnl_pct": 0.4}],
+        "fetched_at": now,
+    })
+    body = (await api.get("/api/monitor/holdings")).json()
+    assert body["count"] == 1 and body["fetched_at"].startswith("2026-12-02T10:00:00")
+    assert body["items"][0] == {"code": "0167A0", "name": "SOL", "qty": 3, "avg_price": 17605.0,
+                                "cur_price": 17675.0, "pnl_pct": 0.4}
+
+
+async def test_watchlist_has_bars_1m_field_backward_compatible(api):
+    import datetime as dt
+    from app.freshness import KST
+
+    await api.post("/api/monitor/watchlist", json={"code": "T00001"})
+    await api.post("/api/monitor/watchlist", json={"code": "T00002"})
+    items = (await api.get("/api/monitor/watchlist")).json()["items"]
+    assert all(i["bars_1m"] is None for i in items)  # 아직 판정 전 -> null
+    assert {"price", "flu_rt", "change_5m_pct", "stale"} <= set(items[0])  # 기존 필드 유지
+    watch_monitor._BARS_INFO["T00001"] = {"bar_time": "10:00", "vol_ratio": 2.5, "zscore": 1.1, "n_bars": 60,
+                                          "evaluated_at": dt.datetime(2026, 12, 2, 10, 1, 5, tzinfo=KST)}
+    items = {i["code"]: i for i in (await api.get("/api/monitor/watchlist")).json()["items"]}
+    assert items["T00001"]["bars_1m"]["bar_time"] == "10:00" and items["T00001"]["bars_1m"]["vol_ratio"] == 2.5
+    assert items["T00002"]["bars_1m"] is None
+
+
+async def test_delete_clears_bars_state(api):
+    await api.post("/api/monitor/watchlist", json={"code": "T00001"})
+    watch_monitor._BARS_INFO["T00001"] = {"bar_time": "10:00", "vol_ratio": 1, "zscore": None, "n_bars": 30, "evaluated_at": None}
+    assert (await api.delete("/api/monitor/watchlist/T00001")).status_code == 204
+    assert "T00001" not in watch_monitor.get_bars_info()

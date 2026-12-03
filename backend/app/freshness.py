@@ -90,6 +90,8 @@ class LiveLoop:
 LIVE_LOOPS: list[LiveLoop] = [
     # 모니터 탭 관심 종목 시세(ka10095) — 거래일 09:00:00~15:30:59, 10초마다
     LiveLoop("watch_monitor", "모니터 관심 종목 시세", 10, dt.time(9, 0), dt.time(15, 30), 35),
+    # 모니터 탭 보유 종목(kt00018, 읽기 전용, Phase 5.141 2단계) — 60초마다, 3주기(+여유) 안에 성공해야 한다
+    LiveLoop("watch_holdings", "모니터 보유 종목(kt00018)", 60, dt.time(9, 0), dt.time(15, 30), 200),
 ]
 
 
