@@ -21,6 +21,7 @@ from app.routers import auto_trade as router_mod
 
 # 픽스처·가짜 키움 재사용(캡 고정 autouse 픽스처는 가져오지 않는다)
 from tests.test_auto_trade_qty_sizing import (  # noqa: F401
+    ENTRY_SIG,
     FakeKiwoom,
     FakeSession,
     env,
@@ -44,7 +45,7 @@ def test_effective_order_amount_pure():
 
 async def _enter(state):
     return await auto_trader._handle_idle(
-        FakeSession(), state, "0167A0", 13_000.0, True, True,
+        FakeSession(), state, "0167A0", 13_000.0, ENTRY_SIG, [],
         {"src": "test"}, {"action": "idle"}, dt.time(10, 0), False,
     )
 

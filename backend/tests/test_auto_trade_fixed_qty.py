@@ -22,6 +22,7 @@ from tests.test_auto_trade_order_amount import (  # noqa: F401
     real_state,
 )
 from tests.test_auto_trade_qty_sizing import (  # noqa: F401
+    ENTRY_SIG,
     FakeKiwoom,
     FakeSession,
     env,
@@ -32,7 +33,7 @@ from tests.test_auto_trade_qty_sizing import (  # noqa: F401
 
 async def _enter(state):
     return await auto_trader._handle_idle(
-        FakeSession(), state, "0167A0", 13_000.0, True, True,
+        FakeSession(), state, "0167A0", 13_000.0, ENTRY_SIG, [],
         {"src": "test"}, {"action": "idle"}, dt.time(10, 0), False,
     )
 

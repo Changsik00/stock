@@ -29,6 +29,10 @@ REAL_BUY_CAP = MAX_ORDER_NOTIONAL_KRW
 REAL_SELL_CAP = SELL_MAX_ORDER_NOTIONAL_KRW
 REAL_BUDGET = auto_trader.AUTO_TRADE_TOTAL_BUDGET_KRW
 
+# Phase 5.153 — `_handle_idle`은 이제 (진입 신호 dict, 오늘 자동 진입 시각 목록)을 받는다(구: 골든/스파이크 불리언 2개).
+# 여기서 검증하는 건 수량·체결 처리라 '상승 전환 + VWAP 위, 오늘 진입 없음' 신호를 고정해 넘긴다.
+ENTRY_SIG = {"trend_up_recent": True, "above_vwap": True, "vwap_gap_pct": 0.3, "signal_time": "0958", "p10": 0.5, "thr": 0.3}
+
 
 @pytest.fixture(autouse=True)
 def _caps_50k(monkeypatch):
@@ -250,7 +254,7 @@ def env(monkeypatch):
 
 async def _enter(state, session=None):
     return await auto_trader._handle_idle(
-        session or FakeSession(), state, "0167A0", 10_680.0, True, True,
+        session or FakeSession(), state, "0167A0", 10_680.0, ENTRY_SIG, [],
         {"src": "test"}, {"action": "idle"}, dt.time(10, 0), False,
     )
 
