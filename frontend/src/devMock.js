@@ -33,7 +33,7 @@ export function applyDevMock(s) {
       ts: at,
       event_type: manual ? 'manual_entry' : 'entry',
       reason: '',
-      signal: { golden_cross_recent: true, volume_spike_recent: true },
+      signal: { trend_entry: { trend_up_recent: true, above_vwap: true, signal_time: '1010', vwap_gap_pct: 0.4 } },
     },
     exit_levels: manual
       ? rules.map((r, i) => ({

@@ -278,19 +278,54 @@ async def _log_rows() -> list[AutoTradeLog]:
         return list(result.scalars().all())
 
 
-def _patch_signals(monkeypatch, ma_state="none", is_spike=False, bars_close=16000.0, bars_date=None):
+def trend_up_bars(date_str, now, last_close, n=60, accel=55, spike_at=None):
+    """Phase 5.153 — '아침부터 꾸준한 정배열 상승' 합성 1분봉 n개(마지막 완성 봉 = now 직전 분).
+    처음엔 아주 천천히(+0.015%/봉) 오르다 accel번째 봉부터 빨라진다(+0.08%/봉) — MA5가 처음부터 MA20 위라
+    골든크로스 '사건'은 없고(구 진입 규칙은 영원히 미충족), 모니터와 같은 '상승 전환'이 accel+3 봉에 확정된다.
+    거래량은 약간 출렁이고 spike_at번째 봉에만 큰 급증을 둔다. 마지막 종가는 last_close로 맞춘다."""
+    end = now.hour * 60 + now.minute - 1
+    p, raw = 1.0, []
+    for i in range(n):
+        p *= 1 + (0.00015 if i < accel else 0.0008)
+        raw.append(p)
+    scale = last_close / raw[-1]
+    out = []
+    for i in range(n):
+        t = end - (n - 1 - i)
+        c = round(raw[i] * scale)
+        out.append({
+            "date": date_str, "time": f"{t // 60:02d}{t % 60:02d}", "open": c, "high": c, "low": c, "close": c,
+            "volume": 1000 + (i % 5) * 50 + (9000 if i == spike_at else 0),
+        })
+    return out
+
+
+def _patch_signals(monkeypatch, ma_state="none", is_spike=False, bars_close=16000.0, bars_date=None, now=None, bars=None):
     """bars_date 기본값은 "실제 오늘"(auto_trader.KST 기준) — run_auto_trade의
     "오늘 데이터 아니면 스킵" 가드(2026-08-18, PLAN.md §5.70)가 today_str 인자를
     안 받으면 똑같이 실제 오늘 날짜를 계산해서 대조하므로, 이 기본값이면 기존
     테스트들이 전부 "오늘 데이터"로 취급돼 today_str을 따로 주입할 필요가 없다.
     자정 경계를 걸치는 극히 드문 경우를 빼면 플레이키하지 않다 — 그 가드
-    자체를 검증하는 테스트만 bars_date를 명시적으로 다르게 준다."""
+    자체를 검증하는 테스트만 bars_date를 명시적으로 다르게 준다.
+
+    Phase 5.153 — 진입 판정이 골든크로스+스파이크에서 '상승 전환+VWAP 위'로 바뀌었다. 기존 테스트의
+    `ma_state="golden", is_spike=True`는 이제 '진입 신호 있음'을 뜻하고, 평가 시각(`now`, 기본 SAFE_NOW_KST)
+    직전까지의 합성 상승 봉(`trend_up_bars`)을 줘서 실제 `trend_entry_signal`이 참이 되게 한다(함수는 가짜가 아님).
+    그 외(청산 테스트 등)는 봉 1개라 진입 신호가 없다. ma_state는 청산(dead cross)·스냅샷 로깅 가짜로만 남는다.
+    `bars`를 직접 주면 그 봉을 그대로 쓴다."""
     resolved_bars_date = bars_date or dt.datetime.now(auto_trader.KST).strftime("%Y%m%d")
+    entry_signal = ma_state == "golden" and is_spike
+    if bars is not None:
+        bar_list = bars
+    elif entry_signal:
+        bar_list = trend_up_bars(resolved_bars_date, now or SAFE_NOW_KST, bars_close)
+    else:
+        bar_list = [{"close": bars_close, "volume": 1000, "date": resolved_bars_date}]
 
     async def fake_warm_intraday(code, interval):
         assert code == "0167A0"
         assert interval == 1
-        return {"bars": [{"close": bars_close, "volume": 1000, "date": resolved_bars_date}]}
+        return {"bars": bar_list}
 
     def fake_ma_cross(bars, *args, **kwargs):
         return {"state": ma_state, "short_ma": None, "long_ma": None}
@@ -459,7 +494,7 @@ async def test_idle_enters_when_conditions_met_and_budget_ok(monkeypatch):
     logs = await _log_rows()
     assert len(logs) == 1
     assert logs[0].event_type == "entry"
-    assert "golden" in logs[0].reason
+    assert "상승 전환" in logs[0].reason and "VWAP" in logs[0].reason
 
 
 class _RejectedButAcceptedBuyClient(_FakeKiwoomClient):
@@ -1048,7 +1083,7 @@ def _patch_foreign_flow(monkeypatch, spot_value: float | None):
 
 async def test_entry_blocked_during_open_window(monkeypatch):
     await _set_state(enabled=True, status="idle")
-    _patch_signals(monkeypatch, ma_state="golden", is_spike=True, bars_close=16000.0)
+    _patch_signals(monkeypatch, ma_state="golden", is_spike=True, bars_close=16000.0, now=dt.time(9, 5))
     fake_cls = _patch_kiwoom_client(monkeypatch)
 
     async with async_session_factory() as session:
@@ -1067,7 +1102,7 @@ async def test_entry_blocked_during_open_window(monkeypatch):
 
 async def test_entry_blocked_during_close_window(monkeypatch):
     await _set_state(enabled=True, status="idle")
-    _patch_signals(monkeypatch, ma_state="golden", is_spike=True, bars_close=16000.0)
+    _patch_signals(monkeypatch, ma_state="golden", is_spike=True, bars_close=16000.0, now=dt.time(15, 25))
     fake_cls = _patch_kiwoom_client(monkeypatch)
 
     async with async_session_factory() as session:
@@ -1084,7 +1119,7 @@ async def test_entry_blocked_during_close_window(monkeypatch):
 async def test_entry_blocked_outside_regular_session(monkeypatch, now):
     """Phase 5.136: 장 시작 동시호가(08:45)·장 마감 후(15:35, 19:55)엔 매수 주문 시도 자체가 없어야 한다."""
     await _set_state(enabled=True, status="idle")
-    _patch_signals(monkeypatch, ma_state="golden", is_spike=True, bars_close=16000.0)
+    _patch_signals(monkeypatch, ma_state="golden", is_spike=True, bars_close=16000.0, now=now)
     fake_cls = _patch_kiwoom_client(monkeypatch)
 
     async with async_session_factory() as session:
@@ -1098,7 +1133,7 @@ async def test_entry_blocked_outside_regular_session(monkeypatch, now):
 
 async def test_entry_allowed_just_outside_open_window(monkeypatch):
     await _set_state(enabled=True, status="idle")
-    _patch_signals(monkeypatch, ma_state="golden", is_spike=True, bars_close=16000.0)
+    _patch_signals(monkeypatch, ma_state="golden", is_spike=True, bars_close=16000.0, now=dt.time(9, 11))
     _patch_kiwoom_client(monkeypatch)
 
     async with async_session_factory() as session:
@@ -1143,7 +1178,7 @@ async def test_stop_loss_not_affected_by_entry_time_block_close_window(monkeypat
 
 async def test_entry_blocked_by_risk_alert(monkeypatch):
     await _set_state(enabled=True, status="idle")
-    _patch_signals(monkeypatch, ma_state="golden", is_spike=True, bars_close=16000.0)
+    _patch_signals(monkeypatch, ma_state="golden", is_spike=True, bars_close=16000.0, now=dt.time(9, 5))
     _patch_risk_alert(monkeypatch, alerts=[{"kind": "circuit_breaker", "market": "kospi", "severity": 3}])
     fake_cls = _patch_kiwoom_client(monkeypatch)
 
@@ -1742,3 +1777,228 @@ async def test_regular_hours_sell_still_confirms_and_cancels_immediately(monkeyp
     assert book.cancels and book.cancels[0][1] == "0077001"
     st = await _get_state()
     assert st.pending_sell_order_no is None and st.status == "holding"
+
+
+# ---------------------------------------------------------------------------
+# Phase 5.153 (2026-12-04, 사용자 승인) — 진입 조건 교체: 상승 전환(모니터와 같은 analyze_trend, 최근 3봉)
+# + 마지막 완성 봉 종가 > 오늘 VWAP + 하루 자동 진입 2회. 실제 `trend_entry_signal`/`analyze_trend`를
+# 그대로 태우고 가짜로 바꾸는 건 키움 분봉·호가·시계(now_kst/today_str)뿐이다.
+# 영향 시간대: 정규장 09:10~15:10 안(09:14 이후부터 신호 가능 — 판정 최소 13봉), 장 밖은 기존 시간 가드(위 테스트).
+# ---------------------------------------------------------------------------
+
+
+def seg_bars(date_str, segs, start_min=9 * 60):
+    """(봉 수, 봉당 변화율%, 기본 거래량) 구간을 이어붙인 1분봉. 첫 봉 시각 = start_min(기본 09:00)."""
+    p, i, out = 16000.0, 0, []
+    for n, pct, vol in segs:
+        for _ in range(n):
+            p *= 1 + pct / 100
+            t = start_min + i
+            c = round(p)
+            out.append({"date": date_str, "time": f"{t // 60:02d}{t % 60:02d}", "open": c, "high": c, "low": c,
+                        "close": c, "volume": vol + (i % 5) * 50})
+            i += 1
+    return out
+
+
+def _after(bars):
+    """마지막 봉이 막 완성된 시각(= 마지막 봉 시작 + 1분)."""
+    t = int(bars[-1]["time"][:2]) * 60 + int(bars[-1]["time"][2:]) + 1
+    return dt.time(t // 60, t % 60)
+
+
+def _today_str():
+    return dt.datetime.now(auto_trader.KST).strftime("%Y%m%d")
+
+
+def _patch_bars_only(monkeypatch, bars):
+    """분봉만 가짜(외부 키움) — moving_average_cross/volume_spike/trend 판정은 진짜를 쓴다."""
+    async def fake_warm_intraday(code, interval):
+        return {"bars": bars}
+
+    monkeypatch.setattr(auto_trader, "_warm_stock_intraday", fake_warm_intraday)
+
+
+async def _add_entry_logs(event_type, times):
+    """오늘(KST) 지정 시각의 진입 로그 행을 실제로 넣는다(테스트 종료 시 watermark로 정리됨)."""
+    today = dt.datetime.now(auto_trader.KST).date()
+    async with async_session_factory() as session:
+        for hh, mm in times:
+            session.add(AutoTradeLog(
+                ts=dt.datetime.combine(today, dt.time(hh, mm), tzinfo=auto_trader.KST),
+                event_type=event_type, code="0167A0", price=16000, reason="테스트 진입 이력",
+            ))
+        await session.commit()
+
+
+async def _run_at(bars):
+    async with async_session_factory() as session:
+        return await auto_trader.run_auto_trade(session, now_kst=_after(bars))
+
+
+async def _clear_new_logs():
+    async with async_session_factory() as session:
+        await session.execute(AutoTradeLog.__table__.delete().where(AutoTradeLog.id > _test_log_watermark["id"]))
+        await session.commit()
+
+
+def _steady_rise_day():
+    """아침부터 꾸준한 정배열 상승(2026-12-04 실측과 같은 형태): 09:00~ 단조 상승, 중간(09:42) 거래량 급증.
+    첫 봉 09:00, 마지막 봉 09:58. 모니터식 상승 전환은 09:43에 확정된다."""
+    return trend_up_bars(_today_str(), dt.time(9, 59), 16000, n=59, accel=40, spike_at=42)
+
+
+def test_steady_rise_day_has_no_ma_cross_event_but_has_trend_up():
+    """전제 확인: 이 하루엔 MA 골든크로스 '사건'이 한 번도 없다(구 진입 규칙은 영원히 미충족) — 반면 모니터식 상승 전환은 있다."""
+    from app.quant.auto_trade_rules import trend_entry_signal
+    from app.quant.signals import moving_average_cross, volume_spike
+
+    bars = _steady_rise_day()
+    assert not any(moving_average_cross(bars[:i])["state"] == "golden" for i in range(21, len(bars) + 1))
+    assert any(volume_spike(bars[:i])["is_spike"] for i in range(2, len(bars) + 1))  # 스파이크는 있었다
+    assert not auto_trader._golden_cross_in_lookback(bars)
+    sigs = [trend_entry_signal(bars[:k], 3) for k in range(13, len(bars) + 1)]
+    assert any(s["trend_up_recent"] for s in sigs)
+
+
+async def test_steady_rise_day_enters_on_trend_up_old_rule_never_did(monkeypatch):
+    """재현(2026-12-04 사건): 꾸준한 정배열 상승이라 교차 사건이 없던 날 — 상승 전환 직후(09:44) 진입해야 한다.
+    수정 전 코드에선 골든크로스가 없어 같은 봉에서 action이 'none'(진입 0회)이었다."""
+    await _set_state(enabled=True, status="idle")
+    cut = [b for b in _steady_rise_day() if b["time"] <= "0943"]
+    _patch_bars_only(monkeypatch, cut)
+    _patch_kiwoom_client(monkeypatch)
+    result = await _run_at(cut)
+    assert result["action"] == "entry"
+    assert result["trend_up_recent"] is True and result["above_vwap"] is True
+    logs = await _log_rows()
+    assert [l.event_type for l in logs] == ["entry"]
+    # 로그에 근거(전환 시각·10분 변화·임계·VWAP 대비)가 남는다
+    assert "상승 전환 09:43" in logs[0].reason and "p10" in logs[0].reason and "임계" in logs[0].reason
+    assert "VWAP 대비" in logs[0].reason and "오늘 자동 진입 0/2" in logs[0].reason
+    assert (await _get_state()).status == "holding"
+
+
+async def test_no_entry_when_below_vwap(monkeypatch):
+    """급락 뒤 반등으로 상승 전환은 떴지만 종가가 오늘 VWAP 아래면 진입하지 않는다(조용히, 로그 없음)."""
+    await _set_state(enabled=True, status="idle")
+    bars = seg_bars(_today_str(), [(30, 0.0, 10000), (15, -0.35, 500), (10, 0.0, 500), (3, 0.45, 500)])
+    _patch_bars_only(monkeypatch, bars)
+    fake_cls = _patch_kiwoom_client(monkeypatch)
+    result = await _run_at(bars)
+    assert result["trend_up_recent"] is True
+    assert result["above_vwap"] is False and result["vwap_gap_pct"] < 0
+    assert result["action"] == "none"
+    assert fake_cls.instances == [] and await _log_rows() == []
+
+
+async def test_third_auto_entry_of_the_day_is_blocked_logged_once(monkeypatch):
+    """오늘 자동 진입이 2회면 3번째 신호는 차단하고, 차단 로그는 하루 1회만."""
+    await _set_state(enabled=True, status="idle")
+    await _add_entry_logs("entry", [(9, 20), (9, 30)])
+    cut = [b for b in _steady_rise_day() if b["time"] <= "0943"]
+    _patch_bars_only(monkeypatch, cut)
+    fake_cls = _patch_kiwoom_client(monkeypatch)
+    for _ in range(2):  # 같은 신호를 두 번 평가해도 로그는 1건
+        result = await _run_at(cut)
+        assert result["action"] == "entry_blocked_limit"
+        assert result["entries_today"] == 2
+    assert all(c.buy_calls == [] for c in fake_cls.instances)
+    blocked = [l for l in await _log_rows() if l.event_type == "entry_blocked_limit"]
+    assert len(blocked) == 1 and "하루 최대 2회" in blocked[0].reason
+    assert (await _get_state()).status == "idle"
+
+
+async def test_manual_entries_do_not_count_toward_daily_limit(monkeypatch):
+    """수동 진입(manual_entry)은 하루 2회에 세지 않는다 — 자동 1회 + 수동 3회여도 자동 진입이 나간다."""
+    await _set_state(enabled=True, status="idle")
+    await _add_entry_logs("manual_entry", [(9, 20), (9, 25), (9, 30)])
+    await _add_entry_logs("entry", [(9, 20)])
+    cut = [b for b in _steady_rise_day() if b["time"] <= "0943"]
+    _patch_bars_only(monkeypatch, cut)
+    _patch_kiwoom_client(monkeypatch)
+    result = await _run_at(cut)
+    assert result["action"] == "entry" and result["entries_today"] == 1
+
+
+async def test_trend_up_older_than_three_bars_does_not_enter(monkeypatch):
+    """상승 전환(09:43)이 3봉 안(마지막 완성 봉 09:45)이면 진입, 3봉보다 오래전(09:46)이면 진입하지 않는다."""
+    bars = _steady_rise_day()
+    for last, expect in (("0945", "entry"), ("0946", "none")):
+        await _set_state(enabled=True, status="idle")
+        cut = [b for b in bars if b["time"] <= last]
+        _patch_bars_only(monkeypatch, cut)
+        _patch_kiwoom_client(monkeypatch)
+        result = await _run_at(cut)
+        assert result["action"] == expect, last
+        await _clear_new_logs()
+
+
+async def test_in_progress_bar_is_excluded_from_signal(monkeypatch):
+    """마지막 봉이 아직 진행 중(시작 분 == 현재 분)이면 그 봉은 신호 계산에서 뺀다 — 같은 봉 목록, 시각만 다르게."""
+    await _set_state(enabled=True, status="idle")
+    bars = [b for b in _steady_rise_day() if b["time"] <= "0946"]  # 마지막 봉 09:46
+    _patch_bars_only(monkeypatch, bars)
+    _patch_kiwoom_client(monkeypatch)
+    async with async_session_factory() as session:
+        r_in_progress = await auto_trader.run_auto_trade(session, now_kst=dt.time(9, 46))  # 09:46 봉 진행 중 -> 09:45까지
+    assert r_in_progress["action"] == "entry"
+    await _set_state(enabled=True, status="idle")
+    await _clear_new_logs()
+    async with async_session_factory() as session:
+        r_done = await auto_trader.run_auto_trade(session, now_kst=dt.time(9, 47))  # 09:46 봉 완성 -> 전환이 4봉 전
+    assert r_done["action"] == "none"
+
+
+async def test_trend_up_again_after_down_enters(monkeypatch):
+    """상승 -> 하락 전환 -> 다시 상승 전환이 3봉 안이면 다시 진입(직전 확정 방향과 반대일 때만)."""
+    await _set_state(enabled=True, status="idle")
+    full = seg_bars(_today_str(), [(40, 0.015, 1000), (8, 0.08, 1000), (12, -0.12, 1000), (8, 0.0, 1000), (6, 0.2, 1000)])
+    cut = full[:71]  # 상승 전환 재발 확정 봉 10:10 포함
+    _patch_bars_only(monkeypatch, cut)
+    _patch_kiwoom_client(monkeypatch)
+    result = await _run_at(cut)
+    assert result["action"] == "entry"
+    assert "상승 전환 10:10" in (await _log_rows())[0].reason
+
+
+def test_same_direction_repeat_is_not_a_new_transition():
+    """상승 확정 뒤 하락 확정 없이 보합을 거쳐 다시 상승이어도 새 전환이 아니다(evaluate_bars의 ns != ld 규칙)."""
+    from app.quant.auto_trade_rules import trend_entry_signal
+    from app.quant.watch_alerts import analyze_trend
+
+    bars = seg_bars(_today_str(), [(40, 0.015, 1000), (8, 0.08, 1000), (10, 0.0, 1000), (8, 0.2, 1000)])
+    an = analyze_trend(bars)
+    dirs = [ns for _, ns in an["confirms"]]
+    assert dirs.count("up") >= 2 and "down" not in dirs  # 전제: up이 두 번 확정되지만 그 사이 down은 없다
+    second_up = [i for i, ns in an["confirms"] if ns == "up"][1]
+    sig = trend_entry_signal(bars[: second_up + 1], 3)
+    assert sig["trend_up_recent"] is False
+
+
+def test_replay_is_stateless_same_result_after_restart():
+    """재시작(무상태): 같은 봉이면 몇 번을, 어떤 순서로 평가해도 결과가 같다 — 모듈 상태에 의존하지 않는다."""
+    from app.quant.auto_trade_rules import trend_entry_signal
+
+    bars = [b for b in _steady_rise_day() if b["time"] <= "0944"]
+    first = trend_entry_signal(bars, 3)
+    for k in range(13, len(bars)):  # 다른 길이로 먼저 평가해 '이전 평가' 흔적을 만들어도
+        trend_entry_signal(bars[:k], 3)
+    auto_trader._last_log_by_code.clear()  # 프로세스 재시작 흉내
+    assert trend_entry_signal(bars, 3) == first
+    assert first["trend_up_recent"] is True and first["signal_time"] == "0943"
+
+
+def test_decide_trend_entry_pure_rules():
+    from app.quant.auto_trade_rules import MAX_AUTO_ENTRIES_PER_DAY, decide_trend_entry
+
+    assert MAX_AUTO_ENTRIES_PER_DAY == 2
+    sig = {"trend_up_recent": True, "above_vwap": True, "vwap_gap_pct": 0.3, "signal_time": "1010", "p10": 0.5, "thr": 0.3}
+    assert decide_trend_entry(sig, 0)["action"] == "enter"
+    assert decide_trend_entry(sig, 1)["action"] == "enter"
+    assert decide_trend_entry(sig, 2)["action"] == "limit"
+    assert decide_trend_entry({**sig, "above_vwap": False}, 0)["action"] == "none"
+    assert decide_trend_entry({**sig, "trend_up_recent": False}, 0)["action"] == "none"
+    # 같은 전환(신호 봉 10:10)으로 이미 진입한 뒤(10:11 진입 기록)에는 되사지 않는다. 새 전환이면 진입.
+    assert decide_trend_entry(sig, 1, "1011")["action"] == "none"
+    assert decide_trend_entry({**sig, "signal_time": "1100"}, 1, "1011")["action"] == "enter"

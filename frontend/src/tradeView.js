@@ -128,6 +128,13 @@ export function entryReasonLine(entryReason, state) {
   if (!entryReason) return state?.entry_source === 'auto' ? `${prefix}자동 진입 (신호 상세 기록 없음)` : null
   const sig = entryReason.signal
   const parts = []
+  const te = sig?.trend_entry
+  if (te?.trend_up_recent) {
+    const t = te.signal_time ? `${te.signal_time.slice(0, 2)}:${te.signal_time.slice(2, 4)} ` : ''
+    parts.push(`${t}상승 전환`)
+    if (te.above_vwap) parts.push('VWAP 위')
+  }
+  // 이전(Phase 5.153 전) 진입 로그 호환
   if (sig?.golden_cross_recent) parts.push('골든크로스')
   if (sig?.volume_spike_recent) parts.push('거래량 급증')
   let line = parts.length ? `${prefix}${parts.join(' + ')}` : `${prefix}자동 진입 신호 충족`
@@ -186,6 +193,7 @@ export function distances(state, ticks) {
 export const BLOCK_LABEL = {
   entry_blocked_time: '진입 제한 시간대',
   entry_blocked_risk: '리스크 경보 활성',
+  entry_blocked_limit: '하루 자동 진입 한도 도달',
   budget_blocked: '예산 한도 초과',
   stale_data: '오늘 분봉 없음(휴장 등)',
   no_bars: '분봉 데이터 없음',
@@ -203,6 +211,7 @@ export const EVENT_LABEL = {
   exit_flow_reversal: '수급반전 청산',
   entry_blocked_time: '진입 차단(시간)',
   entry_blocked_risk: '진입 차단(리스크 경보)',
+  entry_blocked_limit: '진입 차단(하루 한도)',
   error: '오류/차단',
   manual_entry: '수동 매수',
   exit_manual: '수동 매도',
@@ -216,6 +225,7 @@ export const EVENT_LABEL = {
 const HUMAN_REASON = {
   entry_blocked_time: '진입 신호가 있었지만 진입 제한 시간대라 보류했습니다.',
   entry_blocked_risk: '진입 신호가 있었지만 리스크 경보 중이라 보류했습니다.',
+  entry_blocked_limit: '진입 신호가 있었지만 오늘 자동 진입 한도(하루 2회)에 도달해 보류했습니다.',
   exit_stop_loss: '손절선에 도달해 청산했습니다.',
   exit_trail: '고점 대비 반납폭에 도달해 청산했습니다.',
   exit_eod_forced: '장마감 시간대 청산 조건에 따라 청산했습니다.',
@@ -240,6 +250,10 @@ export function humanLogReason(row) {
       sig = null
     }
     const parts = []
+    if (sig?.trend_entry?.trend_up_recent) {
+      parts.push('상승 전환')
+      if (sig.trend_entry.above_vwap) parts.push('VWAP 위')
+    }
     if (sig?.golden_cross_recent) parts.push('골든크로스')
     if (sig?.volume_spike_recent) parts.push('거래량 급증')
     return parts.length ? `${parts.join(' + ')} 신호로 진입했습니다.` : '진입 신호가 충족돼 진입했습니다.'
@@ -249,7 +263,7 @@ export function humanLogReason(row) {
 
 const ENTRY_TYPES = ['entry', 'manual_entry']
 const EXIT_TYPES = ['exit_stop_loss', 'exit_trail', 'exit_eod_forced', 'exit_flow_reversal', 'exit_manual', 'exit_manual_rule']
-const BLOCK_TYPES = ['entry_blocked_time', 'entry_blocked_risk']
+const BLOCK_TYPES = ['entry_blocked_time', 'entry_blocked_risk', 'entry_blocked_limit']
 
 // 로그 행의 체결 수량(Phase 5.122: 백엔드가 signal_snapshot.qty에 기록). 없으면 null.
 function rowQty(row) {

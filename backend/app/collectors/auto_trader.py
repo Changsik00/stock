@@ -33,7 +33,15 @@ kt10000/kt10001, 2026-08-04 실호출 확정)를 실제로 호출해 진짜 돈�
    맞으면 자연히 재시도되지만, 이 함수 자체는 절대 같은 폴링 안에서 반복
    시도하지 않는다.
 
-## 진입 신호 감지 — "지금 이 순간"이 아니라 "최근 몇 봉 이내"(2026-08-05 수정)
+## 진입 조건 교체 (Phase 5.153, 2026-12-04 사용자 승인) — 아래 골든크로스 절은 이력이다
+
+진입은 이제 골든크로스+거래량 스파이크가 아니라 **모니터와 같은 '상승 전환'(`watch_alerts.analyze_trend`)이
+최근 `ENTRY_SIGNAL_LOOKBACK_BARS`(3)봉 안에 있고 + 마지막 완성 봉 종가 > 오늘 VWAP + 오늘 자동 진입 2회 미만**일 때다
+(`quant/auto_trade_rules.trend_entry_signal`/`decide_trend_entry`, 무상태 — 매 평가마다 오늘 완성 봉 전체를 재생).
+아침부터 꾸준한 정배열 상승이면 교차 '사건'이 없어 진입 0회였던 문제(2026-12-04 실측)를 고친 것이다.
+청산(손절·트레일·EOD·수급반전)과 dead cross 판정은 그대로다.
+
+## (이력) 진입 신호 감지 — "지금 이 순간"이 아니라 "최근 몇 봉 이내"(2026-08-05 수정)
 
 골든크로스(`quant/signals.py::moving_average_cross`)는 교차가 일어난 바로 그
 1분봉에서만 "golden"이고, 다음 봉부터는 이미 "none"으로 돌아가는 순간 이벤트다.
@@ -192,7 +200,9 @@ from ..quant.auto_trade_rules import (
     classify_buy_fill,
     classify_sell_fill,
     compute_order_qty,
-    decide_idle_action,
+    MAX_AUTO_ENTRIES_PER_DAY,
+    decide_trend_entry,
+    trend_entry_signal,
     decide_position_action,
     evaluate_eod_forced_exit,
     evaluate_foreign_flow_reversal_exit,
@@ -205,6 +215,7 @@ from ..quant.auto_trade_rules import (
 from ..quant.exit_rules import decide_manual_exit
 from ..quant.nq_shadow import merge_nq_shadow
 from ..quant.signals import moving_average_cross, volume_spike
+from ..quant.watch_alerts import completed_bars
 from ..routers.markets import _warm_index_tiles_live, _warm_regime
 from ..routers.stocks import _warm_stock_intraday
 from . import intraday_snapshot
@@ -319,6 +330,38 @@ def _volume_spike_in_lookback(bars: list[dict]) -> bool:
         return False
     start = max(1, len(bars) - ENTRY_SIGNAL_LOOKBACK_BARS + 1)
     return any(volume_spike(bars[:i])["is_spike"] for i in range(start, len(bars) + 1))
+
+
+async def _auto_entry_hhmms_today(session: AsyncSession, today: dt.date) -> list[str]:
+    """Phase 5.153 — 오늘(KST) 자동 진입(`entry`) 시각(HHMM) 목록. 수동 진입(`manual_entry`)·미체결(`buy_unconfirmed`)은 세지 않는다."""
+    start = dt.datetime.combine(today, dt.time(0, 0), tzinfo=KST)
+    rows = (
+        await session.execute(
+            select(AutoTradeLog.ts).where(AutoTradeLog.event_type == "entry", AutoTradeLog.ts >= start).order_by(AutoTradeLog.ts)
+        )
+    ).scalars().all()
+    return [r.astimezone(KST).strftime("%H%M") for r in rows]
+
+
+async def _log_entry_limit_once_per_day(
+    session: AsyncSession, code: str, price: float, signal_snapshot: dict, reason: str, today: dt.date | None
+) -> None:
+    """Phase 5.153 — 하루 최대 진입 횟수 도달로 신호를 막은 사실을 하루 1회만 `entry_blocked_limit`로 남긴다(DB 기준 dedup)."""
+    day = today or dt.datetime.now(KST).date()
+    start = dt.datetime.combine(day, dt.time(0, 0), tzinfo=KST)
+    exists = (
+        await session.execute(
+            select(AutoTradeLog.id)
+            .where(AutoTradeLog.event_type == "entry_blocked_limit", AutoTradeLog.ts >= start)
+            .limit(1)
+        )
+    ).first()
+    if exists:
+        return
+    await _log(
+        session, event_type="entry_blocked_limit", code=code, price=price,
+        reason=reason, signal_snapshot=signal_snapshot,
+    )
 
 
 async def _get_state(session: AsyncSession) -> AutoTradeState | None:
@@ -758,7 +801,7 @@ async def _get_risk_alert_active(session: AsyncSession) -> bool:
 LAST_EVAL: dict | None = None
 
 _LAST_EVAL_BLOCK_ACTIONS = (
-    "entry_blocked_time", "entry_blocked_risk", "budget_blocked", "stale_data", "no_bars", "error",
+    "entry_blocked_time", "entry_blocked_risk", "entry_blocked_limit", "budget_blocked", "stale_data", "no_bars", "error",
 )
 
 
@@ -771,8 +814,11 @@ def build_last_eval(result: dict, at: dt.datetime) -> dict | None:
         "at": at.astimezone(KST).isoformat(),
         "action": action,
         "status": result.get("status"),
-        "golden_recent": result.get("golden_recent"),
-        "spike_recent": result.get("spike_recent"),
+        "trend_up_recent": result.get("trend_up_recent"),
+        "above_vwap": result.get("above_vwap"),
+        "vwap_gap_pct": result.get("vwap_gap_pct"),
+        "entries_today": result.get("entries_today"),
+        "max_entries_per_day": MAX_AUTO_ENTRIES_PER_DAY,
         "current_price": result.get("current_price"),
         "block_reason": action if action in _LAST_EVAL_BLOCK_ACTIONS else None,
     }
@@ -877,18 +923,34 @@ async def run_auto_trade(
         # 진입 판정 전용 — "지금 이 순간"뿐 아니라 최근 몇 봉 안에 신호가 있었는지도
         # 함께 본다(모듈 상단 "2026-08-05 실측 버그 수정" 절 참고). 청산(dead cross)
         # 판정은 이번 수정 범위 밖이라 `ma_cross`(최신 봉 기준)를 그대로 쓴다.
-        golden_recent = ma_cross["state"] == "golden" or _golden_cross_in_lookback(bars)
-        spike_recent = bool(vspike["is_spike"]) or _volume_spike_in_lookback(bars)
+        # Phase 5.153 — 진입 판정은 골든크로스·스파이크 대신 '상승 전환 + VWAP 위 + 하루 2회'(위 docstring).
+        # 오늘 '완성' 봉만 쓴다(진행 중 봉 제외) — 시각은 주입된 now_kst/today_str 기준, 봉 수신 시각은 cached_at.
+        sig_now = dt.datetime.combine(
+            dt.datetime.strptime(effective_today_str, "%Y%m%d").date(),
+            now_kst if now_kst is not None else dt.datetime.now(KST).time(),
+            tzinfo=KST,
+        )
+        as_of = None
+        try:
+            if intraday.get("cached_at"):
+                as_of = dt.datetime.fromisoformat(str(intraday["cached_at"]))
+        except ValueError:
+            as_of = None
+        entry_sig = trend_entry_signal(completed_bars(bars, sig_now, as_of), ENTRY_SIGNAL_LOOKBACK_BARS)
+        entry_hhmms = await _auto_entry_hhmms_today(session, effective_today)
+        entries_today = len(entry_hhmms)
         signal_snapshot = {
             "ma_cross": ma_cross,
             "volume_spike": vspike,
             "current_price": current_price,
-            "golden_cross_recent": golden_recent,
-            "volume_spike_recent": spike_recent,
+            "trend_entry": entry_sig,
+            "entries_today": entries_today,
         }
-        # Phase 5.121 — 매매 탭 '엔진 감시 현황' 표시용(조회 전용, 판정·분기에 쓰지 않는다).
-        result["golden_recent"] = bool(golden_recent)
-        result["spike_recent"] = bool(spike_recent)
+        # Phase 5.121/5.153 — 매매 탭 '엔진 감시 현황' 표시용(조회 전용, 판정·분기에 쓰지 않는다).
+        result["trend_up_recent"] = entry_sig["trend_up_recent"]
+        result["above_vwap"] = entry_sig["above_vwap"]
+        result["vwap_gap_pct"] = entry_sig["vwap_gap_pct"]
+        result["entries_today"] = entries_today
         result["current_price"] = current_price
 
         # PLAN.md §5.55-1/3 — 진입 시간 필터(idle 경로)와 리스크 경보 연동(idle
@@ -905,12 +967,13 @@ async def run_auto_trade(
                 state,
                 code,
                 current_price,
-                golden_recent,
-                spike_recent,
+                entry_sig,
+                entry_hhmms,
                 signal_snapshot,
                 result,
                 effective_now_kst,
                 risk_alert_active,
+                effective_today,
             )
 
         return await _handle_position(
@@ -924,22 +987,18 @@ async def _handle_idle(
     state: AutoTradeState,
     code: str,
     current_price: float,
-    golden_recent: bool,
-    spike_recent: bool,
+    entry_sig: dict,
+    entry_hhmms: list[str],
     signal_snapshot: dict,
     result: dict,
     now_kst: dt.time,
     risk_alert_active: bool,
+    today_of_eval: dt.date | None = None,
 ) -> dict:
-    # `evaluate_entry`/`decide_idle_action`은 문자열 ma_cross_state를 받아
-    # `== "golden"`으로 비교한다(quant/auto_trade_rules.py) — 이미 "최근 봉
-    # 이내 골든크로스 있었음"으로 판정된 값이므로, 그 인터페이스를 그대로
-    # 재사용하려고 "golden"/"none" 문자열로 다시 인코딩한다(모듈 상단
-    # "2026-08-05 실측 버그 수정" 절 참고, quant/auto_trade_rules.py는 수정하지
-    # 않음 — 판정 로직 자체는 그대로, 입력값만 lookback 반영).
-    decision = decide_idle_action("golden" if golden_recent else "none", spike_recent)
+    # Phase 5.153 — 상승 전환(최근 3봉) + VWAP 위 + 오늘 자동 진입 2회 미만. 판정은 순수 함수(auto_trade_rules).
+    decision = decide_trend_entry(entry_sig, len(entry_hhmms), entry_hhmms[-1] if entry_hhmms else None)
     result["action"] = decision["action"]
-    if decision["action"] != "enter":
+    if decision["action"] == "none":
         # idle + 조건 미충족은 노이즈라 로그하지 않는다(모듈 docstring 원칙 3).
         return result
 
@@ -969,6 +1028,12 @@ async def _handle_idle(
             reason=reason, signal_snapshot=signal_snapshot,
         )
         result["action"] = "entry_blocked_risk"
+        return result
+
+    # Phase 5.153 — 하루 최대 자동 진입 횟수. 신호가 계속 맞아도 로그는 하루 1회만(노이즈 방지).
+    if decision["action"] == "limit":
+        await _log_entry_limit_once_per_day(session, code, current_price, signal_snapshot, decision["reason"], today_of_eval)
+        result["action"] = "entry_blocked_limit"
         return result
 
     # Phase 5.122 — 수량 = floor(min(주문캡, 누적예산, 주문가능금액) / 매도1호가). 주문 시점에 산출.

@@ -90,6 +90,14 @@ def test_engine_constants_expose_entry_block_windows():
     assert c["entry_block_windows"] == [["00:00", "09:10"], ["15:10", "23:59"]]  # Phase 5.136: 정규장 밖 전부 금지
 
 
+def test_engine_rule_summary_describes_trend_entry():
+    """Phase 5.153 — 엔진 규칙 문구가 상수 기반 새 진입 조건(상승 전환+VWAP 위, 하루 2회)을 말한다."""
+    view = router.engine_rule_rows()
+    assert view["summary"] == "진입 09:10~15:10 상승 전환+VWAP 위(하루 2회) · 손절 −1.5% · +1% 후 고점 −0.5% 반납 청산"
+    entry = next(r for r in view["rows"] if r["key"] == "entry")["value"]
+    assert "상승 전환" in entry and "VWAP" in entry and "2회" in entry and "골든크로스" not in entry
+
+
 # ---------------- last_eval ----------------
 
 AT = dt.datetime(2026, 11, 26, 10, 31, 5, tzinfo=KST)
@@ -100,12 +108,17 @@ def test_build_last_eval_none_when_disabled():
 
 
 def test_build_last_eval_block_reasons():
-    base = {"enabled": True, "status": "idle", "golden_recent": True, "spike_recent": True, "current_price": 16100}
+    base = {"enabled": True, "status": "idle", "trend_up_recent": True, "above_vwap": True, "vwap_gap_pct": 0.4,
+            "entries_today": 1, "current_price": 16100}
     blocked = auto_trader.build_last_eval({**base, "action": "entry_blocked_time"}, AT)
     assert blocked["block_reason"] == "entry_blocked_time"
     assert blocked["at"].startswith("2026-11-26T10:31:05")
     quiet = auto_trader.build_last_eval({**base, "action": "none"}, AT)
-    assert quiet["block_reason"] is None and quiet["golden_recent"] is True
+    assert quiet["block_reason"] is None and quiet["trend_up_recent"] is True
+    assert quiet["above_vwap"] is True and quiet["vwap_gap_pct"] == 0.4
+    assert quiet["entries_today"] == 1 and quiet["max_entries_per_day"] == rules.MAX_AUTO_ENTRIES_PER_DAY
+    limited = auto_trader.build_last_eval({**base, "action": "entry_blocked_limit"}, AT)
+    assert limited["block_reason"] == "entry_blocked_limit"
 
 
 def test_record_last_eval_keeps_previous_when_disabled(monkeypatch):
@@ -117,8 +130,8 @@ def test_record_last_eval_keeps_previous_when_disabled(monkeypatch):
 
 
 async def test_run_auto_trade_idle_result_carries_signal_flags(monkeypatch):
-    """진입 조건 미충족(idle) 경로가 golden_recent/spike_recent/current_price를 돌려준다.
-    DB는 쓰지 않는다(상태 행은 메모리, 주문 클라이언트는 호출 시 실패)."""
+    """진입 조건 미충족(idle) 경로가 trend_up_recent/above_vwap/entries_today/current_price를 돌려준다.
+    상태 행은 메모리(실거래 싱글턴 보호), 주문 클라이언트는 호출 시 실패. 오늘 자동 진입 건수는 실제 DB 조회."""
     state = SimpleNamespace(enabled=True, status="idle", code=auto_trader.TARGET_CODE, pending_sell_at=None)
     today = dt.datetime.now(KST).strftime("%Y%m%d")
     bars = [
@@ -143,10 +156,14 @@ async def test_run_auto_trade_idle_result_carries_signal_flags(monkeypatch):
     monkeypatch.setattr(auto_trader, "_get_risk_alert_active", no_risk)
     monkeypatch.setattr(auto_trader, "KiwoomClient", forbidden)
 
-    result = await auto_trader.run_auto_trade(None, now_kst=dt.time(10, 0), today_str=today)
+    from app.db import async_session_factory
+
+    async with async_session_factory() as session:
+        result = await auto_trader.run_auto_trade(session, now_kst=dt.time(10, 0), today_str=today)
     assert result["action"] == "none"
-    assert result["golden_recent"] is False
-    assert result["spike_recent"] is False
+    assert result["trend_up_recent"] is False
+    assert result["above_vwap"] is False
+    assert result["entries_today"] == 0
     assert result["current_price"] == 16000
     assert result["status"] == "idle"
 

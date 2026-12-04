@@ -288,18 +288,26 @@ export function EngineWatch({ state }) {
       </p>
     )
   } else {
-    const g = FLAG(ev.golden_recent)
-    const s = FLAG(ev.spike_recent)
+    const g = FLAG(ev.trend_up_recent)
+    const v = FLAG(ev.above_vwap)
+    const maxEntries = ev.max_entries_per_day ?? 2
     const block = ev.block_reason ? BLOCK_LABEL[ev.block_reason] : activeWindow ? `진입 제한 시간대 (${activeWindow[0]}~${activeWindow[1]})` : null
     body = (
       <dl className="at-eval">
         <div>
-          <dt>골든크로스(최근 봉)</dt>
+          <dt>상승 전환(최근 3분)</dt>
           <dd><span className={`badge at-mode ${g.cls}`}>{g.text}</span></dd>
         </div>
         <div>
-          <dt>거래량 급증(최근 봉)</dt>
-          <dd><span className={`badge at-mode ${s.cls}`}>{s.text}</span></dd>
+          <dt>VWAP 위</dt>
+          <dd>
+            <span className={`badge at-mode ${v.cls}`}>{v.text}</span>
+            {ev.vwap_gap_pct != null ? ` · VWAP 대비 ${fmtPct(ev.vwap_gap_pct)}` : ''}
+          </dd>
+        </div>
+        <div>
+          <dt>오늘 자동 진입</dt>
+          <dd>{ev.entries_today != null ? `${ev.entries_today}/${maxEntries}` : '-'}</dd>
         </div>
         <div>
           <dt>차단 요인</dt>
@@ -316,7 +324,7 @@ export function EngineWatch({ state }) {
     <div className="at-block at-eng">
       <div className="at-k">지금 감지 중</div>
       {body}
-      <p className="at-sub">두 조건이 모두 충족되고 차단 요인이 없을 때 진입합니다. 참고용 현황이며 매수 권유가 아닙니다.</p>
+      <p className="at-sub">상승 전환과 VWAP 위가 모두 충족되고 하루 한도·차단 요인이 없을 때 진입합니다. 참고용 현황이며 매수 권유가 아닙니다.</p>
     </div>
   )
 }

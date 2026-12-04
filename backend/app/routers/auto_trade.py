@@ -251,7 +251,7 @@ def engine_rule_rows(rules=_engine_rules) -> dict:
     eod = hm(rules.EOD_FORCED_EXIT_START)
     win = f"{open_end}~{close_start}"
     rows = [
-        {"key": "entry", "label": "진입 조건", "value": "이동평균 골든크로스와 거래량 급증이 최근 1분봉에서 함께 나올 때"},
+        {"key": "entry", "label": "진입 조건", "value": f"모니터와 같은 추세 판정이 '상승 전환'으로 바뀐 지 {auto_trader_mod.ENTRY_SIGNAL_LOOKBACK_BARS}봉(약 {auto_trader_mod.ENTRY_SIGNAL_LOOKBACK_BARS}분) 이내이고, 마지막 1분봉 종가가 오늘 거래량가중평균가(VWAP) 위일 때. 하루 최대 {rules.MAX_AUTO_ENTRIES_PER_DAY}회 자동 진입합니다."},
         {"key": "entry_time", "label": "진입 시간", "value": f"정규장 {win}에만 신규 진입합니다. 그 밖의 시간에도 손절·청산은 항상 작동합니다."},
         {"key": "stop", "label": "손절", "value": f"진입가 대비 −{stop}% 이하면 보유 상태와 무관하게 즉시 매도합니다."},
         {"key": "trail", "label": "트레일링 청산", "value": f"진입가 +{act}%에 닿으면 트레일 모드로 바뀌고, 이후 고점 대비 −{giveback}% 이상 내려오면 매도합니다."},
@@ -259,7 +259,7 @@ def engine_rule_rows(rules=_engine_rules) -> dict:
         {"key": "risk", "label": "리스크 경보 연동", "value": f"리스크 경보가 켜져 있으면 신규 진입을 하지 않고, 보유 중 손절선을 −{stop_risk}%로 줄입니다. {eod} 이후에는 무조건 청산합니다."},
         {"key": "flow", "label": "수급 반전 조기청산", "value": "진입 시점 외국인 현물 순매수 방향이 반대로 바뀌면 가격과 무관하게 조기 청산합니다."},
     ]
-    summary = f"진입 {win} 골든크로스+거래량 급증 · 손절 −{stop}% · +{act}% 후 고점 −{giveback}% 반납 청산"
+    summary = f"진입 {win} 상승 전환+VWAP 위(하루 {rules.MAX_AUTO_ENTRIES_PER_DAY}회) · 손절 −{stop}% · +{act}% 후 고점 −{giveback}% 반납 청산"
     return {"rows": rows, "summary": summary}
 
 
@@ -1374,7 +1374,7 @@ async def get_auto_trade_backtest(
     ),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
-    """§5.54 자동매매 핵심 규칙(진입: 골든크로스+거래량 스파이크, 손절 -1.5%,
+    """§5.54 자동매매 핵심 규칙(진입: 상승 전환+VWAP 위·하루 2회(Phase 5.153), 손절 -1.5%,
     트레일전환 +1%, 트레일청산: 데드크로스 AND 진입가+0.5% 이하)의 일봉 근사
     백테스트(PLAN.md §5.74) — **완전 읽기 전용**, 주문/상태 변경 전혀 없다
     (`_position_lock`/`AutoTradeState`/`AutoTradeLog` 어느 것도 건드리지

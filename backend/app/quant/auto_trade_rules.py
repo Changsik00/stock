@@ -15,7 +15,10 @@
 
 ## 전략 규칙 (PLAN.md §5.54, 사용자 확정)
 
-- **진입**: `ma_cross.state == "golden"` AND `volume_spike.is_spike == True`.
+- **진입**(Phase 5.153, 2026-12-04 사용자 승인으로 교체): 모니터와 같은 `watch_alerts.analyze_trend`의
+  '상승 전환'(직전 확정 방향과 반대일 때만)이 최근 3봉 안에 있고 + 마지막 완성 봉 종가가 오늘 VWAP 위
+  + 오늘 자동 진입 2회 미만(`trend_entry_signal`/`decide_trend_entry`). 이전 규칙(골든크로스 AND 거래량
+  스파이크 — `evaluate_entry`/`decide_idle_action`)은 아침부터 꾸준한 정배열 상승이면 교차 사건이 없어 진입 0회였다.
 - **손절**: 상태(holding/trailing) 무관, 현재가가 진입가 대비 -1.5% 이하면
   즉시 매도 — 다른 조건보다 항상 먼저 확인한다(최우선 안전장치).
 - **트레일 전환**: "holding" 상태에서 현재가가 진입가 대비 +1% 이상이면
@@ -112,8 +115,81 @@ def _pct_change(entry_price: float, current_price: float) -> float:
     return (current_price - entry_price) / entry_price * 100
 
 
+# --------------------------------------------------------------------------- Phase 5.153 진입 조건
+# 2026-12-04 실측: 아침부터 꾸준한 정배열 상승이면 MA20이 계산되는 09:20에 이미 MA5>MA20이라 골든크로스 '사건'이
+# 없어 진입 0회였고, 모니터의 '상승 전환' 알림은 떴는데 엔진은 반응하지 않았다. 사용자 승인("어 수정해")으로
+# 진입 판정만 모니터와 같은 추세 판정으로 교체한다(청산 규칙은 그대로). 백테스트(비용·다음 봉 시가 체결)는
+# PLAN.md Phase 5.153 표 참고 — 엣지는 미확인, 기존보다 덜 지는 수준.
+MAX_AUTO_ENTRIES_PER_DAY = 2
+
+
+def trend_entry_signal(cb: list[dict], lookback: int) -> dict[str, Any]:
+    """오늘 완성 봉 ``cb``(오름차순, ``watch_alerts.completed_bars`` 결과)로 진입 신호를 판정한다(순수·무상태).
+
+    ``analyze_trend``(모니터와 같은 함수)를 하루 처음부터 돌려 확정 전환(confirms)을 얻고,
+    ``evaluate_bars``와 같이 하루 시작 ``last_dir=None``에서 '직전 확정 방향과 반대일 때만' 알림으로 본다.
+    그 중 상승 전환(up)이 최근 ``lookback``봉 안(인덱스 >= n-lookback)에 있으면 ``trend_up_recent``.
+    ``above_vwap``는 마지막 완성 봉 종가가 오늘 VWAP 위(vwap_gap>0). 같은 입력이면 항상 같은 결과라 재시작에 안전하다."""
+    from .watch_alerts import TREND_MIN_BARS, analyze_trend  # 순환 import 방지용 지연 import
+
+    n = len(cb)
+    out: dict[str, Any] = {
+        "trend_up_recent": False, "above_vwap": False, "vwap_gap_pct": None, "signal_time": None,
+        "p10": None, "thr": None, "bar_time": str(cb[-1].get("time")) if cb else None, "n_bars": n,
+    }
+    if n < TREND_MIN_BARS:
+        return out
+    an = analyze_trend(cb)
+    last_dir = None
+    up_idx = None
+    for i, ns in an["confirms"]:
+        if ns in ("up", "down") and ns != last_dir:
+            if ns == "up" and i >= n - lookback:
+                up_idx = i  # 창 안의 가장 최근 상승 전환
+            elif ns == "up":
+                up_idx = None
+            last_dir = ns
+    gap = an["rows"][-1]["vwap_gap"]
+    out["vwap_gap_pct"] = None if gap is None else round(gap, 3)
+    out["above_vwap"] = bool(gap is not None and gap > 0)
+    if up_idx is not None:
+        row = an["rows"][up_idx]
+        out["trend_up_recent"] = True
+        out["signal_time"] = str(cb[up_idx]["time"])
+        out["p10"] = None if row["p10"] is None else round(row["p10"], 3)
+        out["thr"] = round(row["thr"], 3)
+    return out
+
+
+def decide_trend_entry(sig: dict[str, Any], entries_today: int, last_entry_hhmm: str | None = None) -> dict[str, Any]:
+    """idle 진입 판정(Phase 5.153). Returns ``{"action": "enter"|"none"|"limit", "reason": str}``.
+    ``limit``는 신호는 맞지만 오늘 자동 진입이 이미 ``MAX_AUTO_ENTRIES_PER_DAY``회라 막힌 경우.
+    ``last_entry_hhmm``(오늘 마지막 자동 진입 시각 HHMM)이 신호 봉 시각 이후면 같은 전환으로 이미 진입한 것이라
+    재진입하지 않는다(3봉 창 안에서 진입 직후 청산돼도 같은 신호로 되사지 않게 — 백테스트도 신호당 1회)."""
+    up, above = bool(sig.get("trend_up_recent")), bool(sig.get("above_vwap"))
+    gap = sig.get("vwap_gap_pct")
+    gap_txt = "n/a" if gap is None else f"{gap:+.2f}%"
+    if not (up and above):
+        return {
+            "action": "none",
+            "reason": f"진입 조건 미충족: 상승 전환(최근 봉)={up}, VWAP 위={above}(VWAP 대비 {gap_txt})",
+        }
+    t = str(sig.get("signal_time") or "")
+    if last_entry_hhmm and t and last_entry_hhmm >= t:
+        return {"action": "none", "reason": f"진입 조건 충족이나 이 상승 전환({t[:2]}:{t[2:4]})으로는 이미 진입함"}
+    t_txt = f"{t[:2]}:{t[2:4]}" if len(t) >= 4 else t
+    reason = (
+        f"진입 조건 충족: 상승 전환 {t_txt}(10분 변화 p10 {sig.get('p10')}% >= 임계 {sig.get('thr')}%) "
+        f"AND 종가 > VWAP(VWAP 대비 {gap_txt}), 오늘 자동 진입 {entries_today}/{MAX_AUTO_ENTRIES_PER_DAY}"
+    )
+    if entries_today >= MAX_AUTO_ENTRIES_PER_DAY:
+        return {"action": "limit", "reason": reason + f" — 그러나 하루 최대 {MAX_AUTO_ENTRIES_PER_DAY}회 도달로 진입 보류"}
+    return {"action": "enter", "reason": reason}
+
+
 def evaluate_entry(ma_cross_state: str | None, volume_is_spike: bool | None) -> bool:
-    """진입 조건: ma_cross golden AND volume_spike. 어느 한쪽이라도 아니면(계산
+    """[Phase 5.153부터 진입에 쓰지 않는 이전 규칙 — 테스트·참고용으로만 남김]
+    진입 조건: ma_cross golden AND volume_spike. 어느 한쪽이라도 아니면(계산
     불가로 None인 경우 포함) False — 데이터 부족을 "진입 신호 있음"으로 잘못
     해석하지 않기 위해 명시적으로 `is golden`/`is True`만 참으로 취급한다."""
     return ma_cross_state == "golden" and volume_is_spike is True
