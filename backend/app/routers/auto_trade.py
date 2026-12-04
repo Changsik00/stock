@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..clients.kiwoom import MAX_ORDER_NOTIONAL_KRW, KiwoomClient
 from ..collectors import auto_trader as auto_trader_mod
+from ..collectors import direct_trader
 from ..collectors import intraday_snapshot
 from ..collectors.auto_trader import (
     AUTO_TRADE_TOTAL_BUDGET_KRW,
@@ -117,6 +118,13 @@ class ManualBuyBody(BaseModel):
     rules: list[ExitRuleIn] | None = None
     # 주의(warnings)가 있으면 409로 돌려주고, 사용자가 확인한 뒤 true로 재요청해야 진행한다.
     acknowledge_warnings: bool = False
+    # Phase 5.152 — 수동 매수 수량 지정(셋 중 최대 하나). 모두 없으면 기존 동작(엔진 1회 매수 금액/수량 설정).
+    # 지정하면 직접 매매와 같은 한도(1건·오늘 남은 수동 한도·주문가능금액·절대 상한)에 맞춰 줄인다.
+    qty: int | None = None
+    amount: int | None = None
+    max: bool = False
+    # true면 주문 없이 수량·가격·맞춤 결과만 돌려준다(확인창용).
+    preview: bool = False
 
 
 class ManualRulesBody(BaseModel):
@@ -677,10 +685,29 @@ async def manual_buy_auto_trade(
 
         # Phase 5.118 — 사용자 청산 조건 검증(주문 전). None이면 엔진 고정 규칙(기존 동작).
         manual_rules: list[dict] | None = None
+        preview_warnings: list[str] = []
+        preview_infos: list[str] = []
+        # Phase 5.152 — 수량 지정 여부(없으면 기존 엔진 설정 그대로) / 미리보기
+        custom_size = body is not None and (body.qty is not None or body.amount is not None or bool(body.max))
+        is_preview = body is not None and body.preview
+        if custom_size:
+            try:
+                direct_trader.validate_size_choice(body.qty, body.amount, body.max)
+            except direct_trader.DirectTradeError as e:
+                raise HTTPException(status_code=e.status_code, detail=e.message) from e
         if body is not None and body.rules is not None:
             stats = await _recent_range_stats(session, state.code or TARGET_CODE)
             analysis = exit_rules_mod.analyze_rules(_rules_payload(body.rules), current_price, stats=stats)
-            manual_rules = _gate_analysis(analysis, body.acknowledge_warnings)
+            if body.preview:  # 미리보기는 주의를 막지 않고 그대로 돌려준다(확정 때 확인 필수)
+                if analysis["errors"]:
+                    raise HTTPException(
+                        status_code=400,
+                        detail={"message": " / ".join(analysis["errors"]), "errors": analysis["errors"]},
+                    )
+                manual_rules = analysis["rules"]
+                preview_warnings, preview_infos = analysis["warnings"], analysis["infos"]
+            else:
+                manual_rules = _gate_analysis(analysis, body.acknowledge_warnings)
 
         # Phase 5.122 — 수량 = floor(min(주문캡, 누적예산, 주문가능금액) / 매도1호가), 주문 시점 산출.
         order_qty = 0
@@ -689,6 +716,8 @@ async def manual_buy_auto_trade(
         orderable_cash: int | None = None
         block_note = ""
         fill_kind, filled_qty = "unconfirmed", 0
+        sizing: dict = {}  # 수량 지정 모드의 한도·맞춤 결과(Phase 5.152)
+        size_error = None
         try:
             async with KiwoomClient() as client:
                 order_price = await _best_fill_price(client, code, "buy")
@@ -699,18 +728,57 @@ async def manual_buy_auto_trade(
                 except Exception as e:  # noqa: BLE001 - 주문가능금액을 모르면 보류(보수적)
                     block_note = f"주문가능금액 조회 실패({e})"
                 # Phase 5.142/5.146 — 금액 모드 또는 수량 고정 모드(1주 검증)로 수량 산출.
-                order_qty, order_amount = size_auto_order(
-                    order_price,
-                    getattr(state, "order_amount_krw", None),
-                    getattr(state, "order_fixed_qty", None),
-                    orderable_cash,
-                )
+                if custom_size:
+                    # Phase 5.152 — 사용자가 수량/금액/최대를 정한다. 엔진 설정(1회 매수 금액·수량 고정)은 쓰지 않는다.
+                    # 한도: 절대 상한·키움 캡 / 수동매매 1건 한도 / 오늘 남은 수동 하루 한도 / 주문가능금액.
+                    # 0167A0 수동은 엔진 슬롯 자체를 쓰므로 직접 매매와 달리 '자동매매 몫'을 주문가능금액에서 빼지 않는다.
+                    order_amount = AUTO_TRADE_TOTAL_BUDGET_KRW  # 예산 가드는 누적 예산 전액(한도는 아래 caps가 이미 적용)
+                    per_order, daily = await direct_trader.get_limits(session)
+                    used = await direct_trader.used_today(session, _now_kst())
+                    remaining = max(0, daily - used)
+                    cash_cap = orderable_cash if orderable_cash is not None else 0  # 모르면 보수적으로 0주
+                    caps = [
+                        ("hard_cap", min(direct_trader.DIRECT_HARD_CAP_KRW, MAX_ORDER_NOTIONAL_KRW)),
+                        ("per_order", per_order),
+                        ("daily", remaining),
+                        ("cash", cash_cap),
+                    ]
+                    try:
+                        fit = direct_trader.fit_buy_qty(
+                            int(order_price), qty=body.qty, amount=body.amount, max_buy=body.max, caps=caps
+                        )
+                    except direct_trader.DirectTradeError as e:
+                        size_error = e
+                        fit = None
+                    if fit is not None:
+                        order_qty = fit["qty"]
+                        sizing = {
+                            "adjusted": direct_trader.adjusted_view(
+                                fit, int(order_price), amount_input=body.amount is not None,
+                                per_order=per_order, remaining=remaining, usable=cash_cap,
+                            ),
+                            "zero_msg": direct_trader.zero_qty_message(
+                                fit, int(order_price), per_order=per_order, daily=daily, remaining=remaining,
+                                used=used,
+                                cash_text=(
+                                    f"주문가능금액이 {cash_cap:,}원"
+                                    + (f"({block_note})" if block_note else "")
+                                ),
+                            ),
+                        }
+                else:
+                    order_qty, order_amount = size_auto_order(
+                        order_price,
+                        getattr(state, "order_amount_krw", None),
+                        getattr(state, "order_fixed_qty", None),
+                        orderable_cash,
+                    )
                 if order_qty >= 1 and not check_entry_budget(
                     state.status, order_qty * order_price, order_amount, MAX_ORDER_NOTIONAL_KRW
                 ):
                     block_note = f"예산 가드 실패(status={state.status})"
                     order_qty = 0
-                if order_qty >= 1:
+                if order_qty >= 1 and not is_preview:
                     order_response = await client.place_buy_order(code, order_qty, int(order_price))
                     order_no = str(order_response.get("ord_no")) if order_response.get("ord_no") else None
                     confirmed = await _confirm_holdings_qty(client, code, order_qty)
@@ -725,6 +793,57 @@ async def manual_buy_auto_trade(
                 signal_snapshot={"current_price": current_price, "source": "manual"},
             )
             raise HTTPException(status_code=502, detail=f"매수 주문 실패: {e}") from e
+
+        if size_error is not None:
+            raise HTTPException(status_code=size_error.status_code, detail=size_error.message)
+
+        if order_qty < 1 and sizing:
+            # 수량 지정 모드 0주: 어떤 한도 때문인지 알려준다(주문 없음).
+            if not is_preview:
+                await _log(
+                    session,
+                    event_type="error",
+                    code=code,
+                    price=order_price,
+                    reason=f"수동 매수 보류(budget_blocked): {sizing['zero_msg']}"[:900],
+                    signal_snapshot={"current_price": current_price, "source": "manual"},
+                )
+            raise HTTPException(status_code=400, detail=sizing["zero_msg"])
+
+        if is_preview:
+            if order_qty < 1:  # 엔진 설정 그대로의 미리보기인데 0주
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"주문 수량 0주 — 주문가능금액 {orderable_cash}원, 지정가 {order_price}원 {block_note}".strip(),
+                )
+            notional = order_qty * int(order_price)
+            per_order_v, daily_v = await direct_trader.get_limits(session)
+            used_v = await direct_trader.used_today(session, _now_kst())
+            remaining_v = max(0, daily_v - used_v)
+            return {
+                "preview": True,
+                "code": code,
+                "name": TARGET_NAME,
+                "qty": order_qty,
+                "price": int(order_price),
+                "price_mode": "best",
+                "notional": notional,
+                "current_price": current_price,
+                "orderable_cash": orderable_cash,
+                "usable_cash": orderable_cash,
+                "auto_reserve": 0,
+                "adjusted": sizing.get("adjusted"),
+                "sizing": "custom" if custom_size else "engine",
+                "limits": {
+                    "per_order": per_order_v, "daily": daily_v, "used_today": used_v,
+                    "remaining_today": remaining_v, "hard_cap": direct_trader.DIRECT_HARD_CAP_KRW,
+                },
+                "remaining_today": remaining_v,
+                "remaining_after": remaining_v - notional,
+                "rules_text": exit_rules_mod.describe_rules(manual_rules) if manual_rules is not None else "엔진 고정 규칙",
+                "warnings": preview_warnings,
+                "infos": preview_infos,
+            }
 
         if order_qty < 1:
             detail = (
@@ -803,6 +922,11 @@ async def manual_buy_auto_trade(
             reason=(
                 f"사용자가 대시보드에서 수동으로 매수 주문을 실행함(지정가 {order_price}원, "
                 f"{filled_qty}주){partial_note}, 진입 시점 외인 현물 수급 부호={state.entry_foreign_flow_sign!r}"
+                + (
+                    " / 수량 직접 지정" + (f"({sizing['adjusted']['text']})" if sizing.get("adjusted") else "")
+                    if custom_size
+                    else ""
+                )
                 + (
                     f" / 청산 조건: {exit_rules_mod.describe_rules(manual_rules)}"
                     + ("" if exit_rules_mod.has_stop(manual_rules) else " (손절 조건 없음)")

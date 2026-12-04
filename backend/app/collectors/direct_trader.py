@@ -46,6 +46,7 @@ from ..freshness import KST
 from ..krx_calendar import is_krx_closed
 from ..models import (
     AlertEvent,
+    AutoTradeLog,
     AutoTradeState,
     DirectPosition,
     DirectTradeLog,
@@ -265,6 +266,73 @@ async def auto_reserve_krw(session: AsyncSession) -> int:
     return int(math.ceil(int(fixed) * price))
 
 
+def validate_size_choice(qty, amount, max_buy) -> None:
+    """수량·금액·최대 중 정확히 하나만 — 직접 매매와 0167A0 수동 매수가 함께 쓴다. 위반은 ``DirectTradeError(400)``."""
+    if int(qty is not None) + int(amount is not None) + int(bool(max_buy)) != 1:
+        raise DirectTradeError(400, "수량·금액·최대 중 하나만 선택하세요.")
+    if qty is not None:
+        _positive_int(qty, "수량")
+    if amount is not None:
+        _positive_int(amount, "금액")
+
+
+def fit_buy_qty(price: int, *, qty, amount, max_buy, caps: list[tuple[str, int]]) -> dict:
+    """입력(수량/금액/최대)을 한도 후보(``caps`` = [(이름, 금액 상한)])에 맞춰 수량을 정한다(순수 함수, Phase 5.151·5.152).
+
+    한도를 넘는 입력은 거부하지 않고 허용 최대 수량으로 줄인다(``limited_by`` = 가장 작은 상한의 이름; 동률이면 앞쪽 우선).
+    0주가 되는 경우의 거부는 호출부가 ``zero_qty_message``로 처리한다. 금액 입력이 1주 값보다 작으면 ``DirectTradeError``."""
+    limit_name, limit_amt = min(caps, key=lambda c: c[1])
+    max_qty = math.floor(limit_amt / price)
+    if max_buy:
+        return {
+            "qty": max_qty, "max_qty": max_qty, "limit_name": limit_name, "limit_amt": limit_amt,
+            "requested_qty": None, "requested_notional": None, "limited_by": limit_name,
+        }
+    requested_qty = qty if qty is not None else math.floor(amount / price)
+    if requested_qty < 1:
+        raise DirectTradeError(400, f"입력한 금액으로는 1주도 살 수 없습니다(1주 {price:,}원).")
+    requested_notional = amount if amount is not None else requested_qty * price
+    return {
+        "qty": min(requested_qty, max_qty), "max_qty": max_qty, "limit_name": limit_name, "limit_amt": limit_amt,
+        "requested_qty": requested_qty, "requested_notional": requested_notional,
+        "limited_by": limit_name if requested_qty > max_qty else None,
+    }
+
+
+def zero_qty_message(fit: dict, price: int, *, per_order: int, daily: int, remaining: int, used: int, cash_text: str) -> str:
+    """맞춘 결과가 0주일 때의 거부 사유(어떤 한도 때문인지). ``cash_text``는 호출부별 '돈' 문구."""
+    why = {
+        "hard_cap": f"절대 상한 {manwon(fit['limit_amt'])}",
+        "per_order": f"1건 한도 {manwon(per_order)}",
+        "daily": f"오늘 남은 한도 {remaining:,}원(하루 {manwon(daily)}, 오늘 {used:,}원 사용)",
+        "cash": cash_text,
+    }[fit["limit_name"]]
+    return f"{why}이라 1주(1주 {price:,}원)도 살 수 없습니다."
+
+
+def adjusted_view(fit: dict, price: int, *, amount_input: bool, per_order: int, remaining: int, usable: int) -> dict | None:
+    """입력이 한도에 맞춰 줄었으면 화면용 안내(``adjusted``), 아니면 None. 최대 모드(requested 없음)는 None."""
+    if not fit["limited_by"] or fit["requested_qty"] is None:
+        return None
+    qty = fit["qty"]
+    notional = qty * price
+    label = {
+        "per_order": f"1건 한도 {manwon(per_order)}",
+        "daily": f"오늘 남은 한도 {manwon(remaining)}",
+        "cash": f"쓸 수 있는 돈 {manwon(usable)}",
+        "hard_cap": f"절대 상한 {manwon(DIRECT_HARD_CAP_KRW)}",
+    }[fit["limited_by"]]
+    req_text = f"{manwon(fit['requested_notional'])}" if amount_input else f"{fit['requested_qty']}주"
+    return {
+        "requested_qty": fit["requested_qty"],
+        "requested_notional": fit["requested_notional"],
+        "qty": qty,
+        "notional": notional,
+        "limited_by": fit["limited_by"],
+        "text": f"입력 {req_text} → {label}에 맞춰 {qty}주({notional:,}원)로 줄였습니다.",
+    }
+
+
 async def get_limits(session: AsyncSession) -> tuple[int, int]:
     """(1건 한도, 하루 한도) — DB 설정값, 없거나 NULL이면 기본값. 항상 하드캡 이하로 깎아서 돌려준다(이중 방어)."""
     row = await session.get(DirectTradeState, SWITCH_ID)
@@ -309,7 +377,11 @@ async def set_limits(
 
 
 async def used_today(session: AsyncSession, now: dt.datetime) -> int:
-    """오늘 직접 매수 체결 합계(원) — 체결 로그(buy_filled) + 아직 확정 안 된 opening 주문 금액."""
+    """오늘 수동 매수 합계(원) — Phase 5.152부터 두 경로를 합친다.
+
+    ① 직접 매매: 체결 로그(buy_filled) + 아직 확정 안 된 opening 주문 금액.
+    ② 0167A0 수동 매수: 오늘 `auto_trade_log`의 `manual_entry`(수량은 signal_snapshot.qty — 실제 체결 수량) × 주문가.
+    사용자가 정한 수동 매매 하루 한도는 이 합계로 지킨다(자동매매 엔진의 자동 진입은 포함하지 않는다)."""
     start = _day_start(now)
     filled = (
         await session.execute(
@@ -325,7 +397,21 @@ async def used_today(session: AsyncSession, now: dt.datetime) -> int:
             )
         )
     ).scalar_one()
-    return int(round(float(filled) + float(opening)))
+    auto_manual = 0.0
+    rows = (
+        await session.execute(
+            select(AutoTradeLog.price, AutoTradeLog.signal_snapshot).where(
+                AutoTradeLog.event_type == "manual_entry", AutoTradeLog.ts >= start
+            )
+        )
+    ).all()
+    for price, snap in rows:
+        try:
+            q = int(json.loads(snap or "{}").get("qty") or 0)
+        except (ValueError, TypeError, AttributeError):
+            q = 0
+        auto_manual += q * float(price or 0)
+    return int(round(float(filled) + float(opening) + auto_manual))
 
 
 async def open_position_codes(session: AsyncSession) -> list[str]:
@@ -449,6 +535,12 @@ async def build_state(session: AsyncSession, now: dt.datetime | None = None) -> 
     max_buy = (
         min(cash["usable"], per_order, remaining_today, DIRECT_HARD_CAP_KRW) if cash["usable"] is not None else None
     )
+    # 0167A0 수동 매수는 엔진 슬롯 자체를 쓰므로 자동매매 몫(reserve)을 빼지 않는다(Phase 5.152).
+    max_buy_auto = (
+        min(cash["orderable"], per_order, remaining_today, DIRECT_HARD_CAP_KRW, MAX_ORDER_NOTIONAL_KRW)
+        if cash["orderable"] is not None
+        else None
+    )
     return {
         "enabled": enabled,
         "window_open": window_open(now),
@@ -461,6 +553,7 @@ async def build_state(session: AsyncSession, now: dt.datetime | None = None) -> 
             "hard_cap": DIRECT_HARD_CAP_KRW,
             "min_order": DIRECT_MIN_ORDER_KRW,
             "max_buy_krw": max_buy,
+            "max_buy_auto_krw": max_buy_auto,
         },
         "cash": cash,
         "positions": [_position_view(p) for p in live],
@@ -553,12 +646,7 @@ async def _plan_buy(session: AsyncSession, client, req: BuyRequest, now: dt.date
         raise DirectTradeError(400, "모니터 관심 종목에 있는 종목만 살 수 있습니다. 모니터 탭에서 먼저 추가하세요.")
     if not window_open(now):
         raise DirectTradeError(409, f"지금은 주문 시간이 아닙니다. {WINDOW_TEXT}")
-    if int(req.qty is not None) + int(req.amount is not None) + int(bool(req.max)) != 1:
-        raise DirectTradeError(400, "수량·금액·최대 중 하나만 선택하세요.")
-    if req.qty is not None:
-        _positive_int(req.qty, "수량")
-    if req.amount is not None:
-        _positive_int(req.amount, "금액")
+    validate_size_choice(req.qty, req.amount, req.max)
     if req.price_mode not in ("best", "limit"):
         raise DirectTradeError(400, "가격 방식은 best(매도1호가) 또는 limit(지정가)입니다.")
     if req.price_mode == "limit":
@@ -630,52 +718,27 @@ async def _plan_buy(session: AsyncSession, client, req: BuyRequest, now: dt.date
         ("per_order", per_order),
         ("daily", remaining),
         ("cash", usable),
-    ]
-    limit_name, limit_amt = min(caps, key=lambda c: c[1])  # 동률이면 앞(하드캡>1건>하루>돈) 우선
-    max_qty = math.floor(limit_amt / price)
-    if req.max:
-        requested_qty = requested_notional = None
-        qty = max_qty
-        limited_by = limit_name
-    else:
-        requested_qty = req.qty if req.qty is not None else math.floor(req.amount / price)
-        if requested_qty < 1:
-            raise DirectTradeError(400, f"입력한 금액으로는 1주도 살 수 없습니다(1주 {price:,}원).")
-        requested_notional = req.amount if req.amount is not None else requested_qty * price
-        qty = min(requested_qty, max_qty)
-        limited_by = limit_name if requested_qty > max_qty else None
+    ]  # 동률이면 앞(하드캡>1건>하루>돈) 우선
+    fit = fit_buy_qty(price, qty=req.qty, amount=req.amount, max_buy=req.max, caps=caps)
+    qty, limited_by = fit["qty"], fit["limited_by"]
     if qty < 1:
-        why = {
-            "hard_cap": f"절대 상한 {manwon(limit_amt)}",
-            "per_order": f"1건 한도 {manwon(per_order)}",
-            "daily": f"오늘 남은 한도 {remaining:,}원(하루 {manwon(daily)}, 오늘 {used:,}원 사용)",
-            "cash": (
-                f"자동매매 1회 매수 금액 {manwon(reserve)}을 비워 두어 직접 매매에 쓸 수 있는 돈이 {usable:,}원"
-                f"(계좌 주문가능금액 {orderable:,}원)"
+        raise DirectTradeError(
+            400,
+            zero_qty_message(
+                fit, price, per_order=per_order, daily=daily, remaining=remaining, used=used,
+                cash_text=(
+                    f"자동매매 1회 매수 금액 {manwon(reserve)}을 비워 두어 직접 매매에 쓸 수 있는 돈이 {usable:,}원"
+                    f"(계좌 주문가능금액 {orderable:,}원)"
+                ),
             ),
-        }[limit_name]
-        raise DirectTradeError(400, f"{why}이라 1주(1주 {price:,}원)도 살 수 없습니다.")
+        )
     notional = qty * price
     # 하드캡·키움 캡 이중 방어(위 맞춤과 별개로 최종 금액을 다시 검사)
     if notional > DIRECT_HARD_CAP_KRW or notional > MAX_ORDER_NOTIONAL_KRW:
         raise DirectTradeError(400, f"주문 금액 {notional:,}원이 절대 상한을 넘습니다.")
-    adjusted = None
-    if limited_by and not req.max:
-        label = {
-            "per_order": f"1건 한도 {manwon(per_order)}",
-            "daily": f"오늘 남은 한도 {manwon(remaining)}",
-            "cash": f"쓸 수 있는 돈 {manwon(usable)}",
-            "hard_cap": f"절대 상한 {manwon(DIRECT_HARD_CAP_KRW)}",
-        }[limited_by]
-        req_text = f"{manwon(requested_notional)}" if req.amount is not None else f"{requested_qty}주"
-        adjusted = {
-            "requested_qty": requested_qty,
-            "requested_notional": requested_notional,
-            "qty": qty,
-            "notional": notional,
-            "limited_by": limited_by,
-            "text": f"입력 {req_text} → {label}에 맞춰 {qty}주({notional:,}원)로 줄였습니다.",
-        }
+    adjusted = adjusted_view(
+        fit, price, amount_input=req.amount is not None, per_order=per_order, remaining=remaining, usable=usable
+    )
     max_info = {"limited_by": limited_by, "qty": qty, "notional": notional} if req.max else None
 
     stats = None

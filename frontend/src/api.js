@@ -763,11 +763,13 @@ export async function fetchAutoTradeLog({ date, limit = 30, offset = 0, tradesOn
 // 서버가 킬스위치/status/예산 가드를 전부 다시 검증하므로(우회 경로 없음)
 // 이 함수는 그냥 호출만 한다. 실패 시(킬스위치 꺼짐/이미 보유중/예산 초과/
 // 주문 실패 등) throw된 Error의 message에 서버 detail 문구가 그대로 담긴다.
-export async function manualBuyAutoTrade(rules, acknowledgeWarnings = false) {
-  return postJson(
-    '/api/auto-trade/manual-buy',
-    rules ? { rules, acknowledge_warnings: acknowledgeWarnings } : {},
-  )
+// Phase 5.152 — sizing: { qty } | { amount } | { max: true } (없으면 엔진 설정 수량), preview: true면 주문 없이 수량·가격 미리보기.
+export async function manualBuyAutoTrade(rules, acknowledgeWarnings = false, sizing = null, preview = false) {
+  return postJson('/api/auto-trade/manual-buy', {
+    ...(rules ? { rules, acknowledge_warnings: acknowledgeWarnings } : {}),
+    ...(sizing || {}),
+    ...(preview ? { preview: true } : {}),
+  })
 }
 
 // 수동 매수 종목 후보 (PLAN.md §5.89-1). GET -> { recommended: [...], manual: [...] }.

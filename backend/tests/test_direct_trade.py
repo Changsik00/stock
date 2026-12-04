@@ -928,7 +928,7 @@ async def test_state_endpoint_shape_and_pnl(env):
     assert j["enabled"] is True and j["window_open"] is True
     assert j["limits"] == {
         "per_order": 300_000, "daily": 1_000_000, "used_today": 0, "remaining_today": 1_000_000,
-        "hard_cap": 1_000_000, "min_order": 10_000, "max_buy_krw": 300_000,
+        "hard_cap": 1_000_000, "min_order": 10_000, "max_buy_krw": 300_000, "max_buy_auto_krw": 300_000,
     }
     assert j["cash"] == {"orderable": 2_000_000, "auto_reserve": 1_000_000, "usable": 1_000_000, "error": None}
     (pos,) = j["positions"]

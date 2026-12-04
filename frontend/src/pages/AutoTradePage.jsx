@@ -722,12 +722,12 @@ export default function AutoTradePage() {
     }
   }
 
-  const handleManualBuy = async (rules, acknowledged = false) => {
+  const handleManualBuy = async (rules, acknowledged = false, sizing = null) => {
     setManualBuyError(null)
     setManualBuyNotice(null)
     setManualBuyBusy(true)
     try {
-      const next = await manualBuyAutoTrade(rules, acknowledged)
+      const next = await manualBuyAutoTrade(rules, acknowledged, sizing)
       const applied = next?.manual_exit_rules
       setManualBuyNotice(
         `수동 매수 완료 — 진입가 ${priceLabel(next?.entry_price)}. 적용 조건: ${
@@ -735,8 +735,10 @@ export default function AutoTradePage() {
         }${applied && !applied.has_stop ? ' (손절 조건 없음)' : ''} + 장마감 강제청산·외인 수급 반전.`,
       )
       await Promise.all([loadState(), loadLog(), loadToday(), loadPerformance()])
+      return { ok: true }
     } catch (err) {
       setManualBuyError(err.message)
+      return { ok: false, error: err.message }
     } finally {
       setManualBuyBusy(false)
     }
