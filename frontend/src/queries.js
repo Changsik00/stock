@@ -3,6 +3,7 @@ import {
   STATIC_DATA,
   fetchAttention,
   fetchAutoTradeState,
+  fetchDirectState,
   fetchBasis,
   fetchBasisLive,
   fetchBreadth,
@@ -321,6 +322,9 @@ export const useEtfWeightChangesTop = (limit) =>
 // dev mock 적용은 호출부(select)에서. 조회 실패 시 타일을 숨기던 동작은 resetOnError로.
 export const useAutoTradeState = () =>
   useQuery({ queryKey: dq.autoTradeState(), queryFn: () => fetchAutoTradeState(), refetchInterval: 30_000, staleTime: 15_000 })
+// 대시보드 보유 타일의 수동(직접 매매) 포지션 — 자동매매 상태와 같은 주기(30초). 조회 전용.
+export const useDirectTradeState = () =>
+  useQuery({ queryKey: ['dash', 'direct-trade-state'], queryFn: () => fetchDirectState(), refetchInterval: 30_000, staleTime: 15_000 })
 // 데이터 신선도 배너(5분)
 export const useFreshness = () =>
   useQuery({ queryKey: dq.freshness(), queryFn: () => fetchFreshness(), refetchInterval: 5 * 60_000, enabled: !STATIC_DATA })
