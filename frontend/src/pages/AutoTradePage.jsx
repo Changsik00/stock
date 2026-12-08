@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   addTradeCandidate,
   deleteTradeCandidate,
@@ -622,6 +622,15 @@ export default function AutoTradePage() {
 
   // ③ 기록·성적 — 수동 매수/매도·동기화 직후 다시 불러오도록 키를 올린다(내부 fetch는 TradeRecordsPanel).
   const [recKey, setRecKey] = useState(0)
+  // 엔진이 스스로 진입·청산해도(손절·트레일·장마감 등, 버튼을 누르지 않은 경우) ③을 다시 불러온다 —
+  // 15초 폴링으로 받은 엔진 상태(보유 여부·진입 시각·매도 대기)가 바뀌면 키를 올린다. 첫 로드는 건너뛴다.
+  const engineKey = state ? `${state.status}|${state.entry_at || ''}|${state.pending_sell ? 'p' : ''}` : null
+  const prevEngineKey = useRef(null)
+  useEffect(() => {
+    if (engineKey == null) return
+    if (prevEngineKey.current != null && prevEngineKey.current !== engineKey) setRecKey((k) => k + 1)
+    prevEngineKey.current = engineKey
+  }, [engineKey])
 
   // PLAN.md §5.56 — 자동 감지 엔진 위에 얹는 수동 매수/매도 버튼 상태.
   const [manualBuyBusy, setManualBuyBusy] = useState(false)
