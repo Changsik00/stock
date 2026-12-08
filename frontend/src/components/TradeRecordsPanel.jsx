@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { fetchTradeRecords } from '../api'
-import { arrowOf, dirClass, fmtDuration, fmtWon } from '../tradeView'
+import { arrowOf, dirClass, fmtDuration, fmtPct, fmtWon } from '../tradeView'
 import { Collapsible } from './ManualTradePanel'
 import { SectionCard } from './TradeSection'
 
@@ -44,7 +44,7 @@ function RecordsHero({ s, sampleN, scopeLabel }) {
   )
 }
 
-export default function TradeRecordsPanel({ refreshKey = 0 }) {
+export default function TradeRecordsPanel({ refreshKey = 0, openRows = [] }) {
   const [scope, setScope] = useState('all')
   const [data, setData] = useState(null)
   const [error, setError] = useState(null)
@@ -71,6 +71,8 @@ export default function TradeRecordsPanel({ refreshKey = 0 }) {
   const allRows = data?.trades || []
   const rows = showAll ? allRows : allRows.slice(0, 20)
   const scopeLabel = SCOPES.find((o) => o.id === scope)?.label
+  // 보유 중 행 — 범위 칩(전체/자동/수동)에 맞춰 거르고, 성적·요약·20건 자르기에는 넣지 않는다.
+  const heldRows = openRows.filter((r) => scope === 'all' || r.source === scope)
   const latest = allRows[0]
   const summary = latest ? (
     <>
@@ -105,7 +107,7 @@ export default function TradeRecordsPanel({ refreshKey = 0 }) {
           {error && <div className="state" role="alert">불러오기 실패: {error}</div>}
           {loading && !data && <div className="mt-skel tr-skel" aria-hidden="true" />}
           {stats && <RecordsHero s={stats} sampleN={data.small_sample_n} scopeLabel={scopeLabel} />}
-          <div className="at-sub">청산이 끝난 거래만 집계합니다. 손익은 (매도가 − 매수가) × 수량의 추정치로 수수료·세금이 빠져 키움 실현손익과 다를 수 있습니다.</div>
+          <div className="at-sub">청산이 끝난 거래만 집계합니다. 손익은 (매도가 − 매수가) × 수량의 추정치로 수수료·세금이 빠져 키움 실현손익과 다를 수 있습니다.{heldRows.length > 0 && ` 보유 중 ${heldRows.length}건은 성적에 포함하지 않습니다.`}</div>
         </>
       }
     >
@@ -121,7 +123,7 @@ export default function TradeRecordsPanel({ refreshKey = 0 }) {
       {data && (
         <Collapsible title="거래 내역" summary={summary} storageKey="tr-list-open" defaultOpen>
           <div className="at-sub">최신 청산이 위{data.total > rows.length ? ` · 최근 ${rows.length}건 / 전체 ${data.total}건` : ` · ${data.total}건`}</div>
-          {rows.length === 0 ? (
+          {rows.length === 0 && heldRows.length === 0 ? (
             <div className="at-sub">청산 완료 거래가 없습니다.</div>
           ) : (
             <div className="at-scroll">
@@ -134,6 +136,33 @@ export default function TradeRecordsPanel({ refreshKey = 0 }) {
                   </tr>
                 </thead>
                 <tbody>
+                  {heldRows.map((t) => (
+                    <tr key={t.key}>
+                      <td className="nowrap"><span className="badge badge-info">보유 중</span></td>
+                      <td className="nowrap">
+                        <span className={`badge at-src at-src-${t.source}`}>{SOURCE_LABEL[t.source]}</span>
+                        {t.channel === 'direct' && <span className="at-sub-inline"> 직접</span>}
+                      </td>
+                      <td className="nowrap">
+                        {t.name || t.code}
+                        <span className="at-sub-inline"> {t.code}</span>
+                      </td>
+                      <td className="nowrap">{t.qty == null ? '-' : `${numFmt.format(t.qty)}주`}</td>
+                      <td className="nowrap">{won(t.entry_price)}</td>
+                      <td className="nowrap">-</td>
+                      {/* 현재가를 모르면 평가손익도 표시하지 않는다 */}
+                      <td className={`nowrap ${t.current_price == null || t.pnl_krw == null ? '' : dirClass(t.pnl_krw)}`}>
+                        {t.current_price == null || t.pnl_krw == null ? '-' : (
+                          <>
+                            {arrow(t.pnl_krw)}{fmtWon(t.pnl_krw)}
+                            {t.pct_return != null && <span className="at-sub-inline"> {fmtPct(t.pct_return)}</span>}
+                            <span className="at-sub-inline"> 평가</span>
+                          </>
+                        )}
+                      </td>
+                      <td className="at-reason">-</td>
+                    </tr>
+                  ))}
                   {rows.map((t) => (
                     <tr key={t.key}>
                       <td className="nowrap">{t.exit_ts ? KST_DATE.format(new Date(t.exit_ts)) : '-'}</td>

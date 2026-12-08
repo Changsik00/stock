@@ -18,6 +18,7 @@ from app.models import Stock, StockIntradayBar, WatchItem
 
 FRI = dt.date(2026, 12, 4)  # 평일 거래일
 SAT = dt.date(2026, 12, 5)  # 휴장
+TEST_NAME = "테스트종목"  # 테스트가 넣는 종목·관심 종목 이름 — 혹시 남거나 알림에 보여도 테스트임을 알 수 있게 한다
 CODES = ["TW1", "TW2", "TWFAIL", "TWNOMASTER", "0167A0", "069500", "TW1DUP"]
 
 
@@ -68,17 +69,26 @@ async def seeded(monkeypatch):
         await _clean(s)
         for c in ("TW1", "TW2", "TWFAIL", "0167A0", "069500"):
             if not (await s.execute(select(Stock).where(Stock.code == c))).scalar_one_or_none():
-                s.add(Stock(code=c, name=f"t{c}", market="KOSPI", is_etf=False))
+                s.add(Stock(code=c, name=TEST_NAME, market="KOSPI", is_etf=False))
         await s.flush()
+        # 실제 종목 코드(0167A0·069500)는 이 픽스처가 새로 넣은 것만 기억해 끝에 지운다 — 운영 DB에
+        # 가짜 관심 종목('w069500')이 남아 모니터 알림(텔레그램)으로 나간 사고(2026-12-08) 재발 방지.
+        created_real: list[str] = []
         for i, c in enumerate(["TW1", "TWFAIL", "TWNOMASTER", "0167A0", "069500", "TW2"]):
             existing = (await s.execute(select(WatchItem).where(WatchItem.code == c))).scalar_one_or_none()
             if not existing:
-                s.add(WatchItem(code=c, name=f"w{c}", market="KOSPI", sort_order=1000 + i))
+                s.add(WatchItem(code=c, name=TEST_NAME, market="KOSPI", sort_order=1000 + i))
+                if not c.startswith("TW"):
+                    created_real.append(c)
         await s.commit()
-    yield
-    async with async_session_factory() as s:
-        await _clean(s)
-        await s.commit()
+    try:
+        yield
+    finally:
+        async with async_session_factory() as s:
+            await _clean(s)
+            if created_real:
+                await s.execute(delete(WatchItem).where(WatchItem.code.in_(created_real), WatchItem.name == TEST_NAME))
+            await s.commit()
 
 
 async def _clean(s):

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   addTradeCandidate,
   deleteTradeCandidate,
@@ -632,6 +632,52 @@ export default function AutoTradePage() {
     prevEngineKey.current = engineKey
   }, [engineKey])
 
+  // 직접 매매 포지션(②가 올려 보낸 목록) — 새로 사거나 청산돼 id·상태 구성이 바뀌면 ③도 다시 불러온다. 첫 로드는 건너뛴다.
+  const [directPositions, setDirectPositions] = useState(null)
+  const directKey = directPositions ? directPositions.map((p) => `${p.id}:${p.status}`).join(',') : null
+  const prevDirectKey = useRef(null)
+  useEffect(() => {
+    if (directKey == null) return
+    if (prevDirectKey.current != null && prevDirectKey.current !== directKey) setRecKey((k) => k + 1)
+    prevDirectKey.current = directKey
+  }, [directKey])
+
+  // ③ 내역 맨 위 "보유 중" 행 — 자동매매 엔진 보유 + 직접 매매 보유. 값이 같으면 참조가 바뀌지 않도록 메모한다.
+  const openRows = useMemo(() => {
+    const rows = []
+    if (holdingOf(state)) {
+      rows.push({
+        key: 'engine-open',
+        source: state.entry_source === 'manual' ? 'manual' : 'auto',
+        channel: 'auto_engine',
+        code: state.target?.code ?? null,
+        name: state.target?.name ?? null,
+        qty: state.entry_qty ?? null,
+        entry_ts: state.entry_at ?? null,
+        entry_price: state.entry_price ?? null,
+        current_price: state.current_price ?? null,
+        pnl_krw: state.unrealized_pnl ?? null,
+        pct_return: state.unrealized_pnl_pct ?? null,
+      })
+    }
+    for (const p of directPositions || []) {
+      rows.push({
+        key: `direct-${p.id}`,
+        source: 'manual',
+        channel: 'direct',
+        code: p.code,
+        name: p.name,
+        qty: p.qty,
+        entry_ts: p.entry_at ?? null,
+        entry_price: p.avg_price ?? null,
+        current_price: p.current_price ?? null,
+        pnl_krw: p.pnl_krw ?? null,
+        pct_return: p.pnl_pct ?? null,
+      })
+    }
+    return rows
+  }, [state, directPositions])
+
   // PLAN.md §5.56 — 자동 감지 엔진 위에 얹는 수동 매수/매도 버튼 상태.
   const [manualBuyBusy, setManualBuyBusy] = useState(false)
   const [manualBuyError, setManualBuyError] = useState(null)
@@ -822,10 +868,10 @@ export default function AutoTradePage() {
       </SectionCard>
 
       {/* ② 수동매매 — 모니터 종목(직접 매매 경로) + 자동매매 대상 0167A0(자동매매 수동 매수 경로) */}
-      <DirectTradePanel autoState={state} onAutoBuy={handleManualBuy} autoBuyBusy={manualBuyBusy} autoBuyNotice={manualBuyNotice} />
+      <DirectTradePanel onPositionsChange={setDirectPositions} autoState={state} onAutoBuy={handleManualBuy} autoBuyBusy={manualBuyBusy} autoBuyNotice={manualBuyNotice} />
 
       {/* ③ 기록·성적 */}
-      <TradeRecordsPanel refreshKey={recKey} />
+      <TradeRecordsPanel refreshKey={recKey} openRows={openRows} />
 
       {/* ④ 엔진 기록·설정 — 주문이 나가지 않는 영역 */}
       <SectionCard

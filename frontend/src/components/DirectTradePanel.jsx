@@ -2,7 +2,8 @@ import BuyChecklist from './BuyChecklist'
 import { useEffect, useRef, useState } from 'react'
 import { analyzeDirectRules, directBuy, directSell, fetchDirectState, manualBuyAutoTrade, toggleDirectTrade, updateDirectRules } from '../api'
 import { useMonitorWatchlist } from '../queries'
-import { describeRules, hasStop } from '../exitRules'
+import { describeRules, hasStop, KIND_LABEL, previewTrigger } from '../exitRules'
+import { arrowOf, dirClass, fmtPct, fmtWon } from '../tradeView'
 import Modal from './Modal'
 import { Collapsible, RuleEditor } from './ManualTradePanel'
 import { SectionCard } from './TradeSection'
@@ -201,7 +202,21 @@ function SellConfirm({ pv, busy, error, onCancel, onConfirm }) {
   )
 }
 
-function PositionRow({ p, onChanged, onSellPreview, notify }) {
+// 규칙별 발동가(원) — RuleEditor가 쓰는 previewTrigger를 그대로 재사용한다(서버 분석 응답에는 발동가가 없다).
+// 기준은 평균 단가, 고점 대비 하락은 max(고점, 평균 단가). 계산은 표시용이고 실제 판정은 서버가 한다.
+const TRIGGER_NAME = { take_profit_pct: '익절가', stop_loss_pct: '손절가', trail_pct: '고점 대비 하락 청산가', target_price: '목표가', stop_price: '손절가' }
+function triggerList(p) {
+  return (p.rules || [])
+    .map((r) => ({
+      kind: r.kind,
+      name: TRIGGER_NAME[r.kind] || KIND_LABEL[r.kind] || r.kind,
+      px: previewTrigger(r, r.kind === 'trail_pct' ? Math.max(p.peak_price || 0, p.avg_price || 0) : p.avg_price),
+    }))
+    .filter((t) => t.px != null)
+}
+
+// 보유 포지션 모니터링 블록 — ①의 AutoHero와 같은 구조(출처 배지·종목 → 큰 평가손익 → 지금 팔기).
+function PositionRow({ p, enabled, windowOpen, onChanged, onSellPreview, notify }) {
   const [editing, setEditing] = useState(false)
   const [rules, setRules] = useState(p.rules)
   const [busy, setBusy] = useState(false)
@@ -229,30 +244,64 @@ function PositionRow({ p, onChanged, onSellPreview, notify }) {
     }
   }
 
+  const cur = p.current_price
+  const hasCur = cur != null && cur > 0
+  const pnl = hasCur ? p.pnl_krw : null
+  const pct = hasCur ? p.pnl_pct : null
+  const triggers = triggerList(p)
+  // 현재가에서 가장 가까운 아래·위 발동가까지 거리(%) — 현재가 기준 (발동가 − 현재가) / 현재가.
+  const below = hasCur ? triggers.filter((t) => t.px <= cur).sort((x, y) => y.px - x.px)[0] : null
+  const above = hasCur ? triggers.filter((t) => t.px > cur).sort((x, y) => x.px - y.px)[0] : null
+  const dist = (t) => (t ? `${t.name} ${fmtPct(((t.px - cur) / cur) * 100)}` : '-')
+
+  let note = null
+  if (live) {
+    if (!enabled) note = { warn: true, text: '직접 매매가 꺼져 있어 손절·청산 감시가 멈춰 있습니다.' }
+    else if (!windowOpen) note = { warn: true, text: '지금은 주문 시간이 아니어서 조건에 닿아도 팔지 않습니다. 다음 장에서 다시 판단합니다.' }
+    else note = { warn: false, text: '청산 조건을 10초마다 확인하고, 닿으면 확인 없이 매도 주문을 냅니다(실전 계좌).' }
+  }
+
   return (
     <li className="dt-pos">
-      <div className="dt-pos-main">
-        <div className="dt-pos-name">
-          <strong>{p.name}</strong>
-          <span className="at-sub-inline">{p.code}</span>
-          <span className={`badge ${live ? 'badge-info' : 'badge-warn'}`}>{STATUS_LABEL[p.status] || p.status}</span>
-        </div>
-        <div className="dt-pos-grid">
-          <div><span className="at-k">수량</span><div className="at-v at-v-sm">{numFmt.format(p.qty)}주</div></div>
-          <div><span className="at-k">평균 단가</span><div className="at-v at-v-sm">{won(p.avg_price)}</div></div>
-          <div><span className="at-k">현재가</span><div className="at-v at-v-sm">{won(p.current_price)}</div></div>
-          <div>
-            <span className="at-k">수익률</span>
-            <div className="at-v at-v-sm"><Delta value={p.pnl_pct} /> <span className="at-sub-inline">{p.pnl_krw == null ? '' : `${signed(p.pnl_krw, '원')}`}</span></div>
+      <div className="at-hero-row">
+        <div className="at-hero-main">
+          <div className="at-hero-label">
+            <span className="badge at-src at-src-manual">수동 보유</span>
+            {!live && <span className="badge badge-warn">{STATUS_LABEL[p.status] || p.status}</span>}
+            {live && !enabled && <span className="badge badge-warn">감시 정지</span>}
+            <span className="at-sb-name">{p.name}</span>
+            <span className="at-sub-inline">{p.code} · {numFmt.format(p.qty)}주</span>
           </div>
+          {pnl == null ? (
+            <div className="at-hero">-</div>
+          ) : (
+            <div className={`at-hero ${dirClass(pct ?? pnl)}`}>
+              {arrowOf(pct ?? pnl) && <span aria-hidden="true">{arrowOf(pct ?? pnl)} </span>}
+              {fmtWon(pnl)}
+              <span className="at-hero-pct"> ({fmtPct(pct)})</span>
+            </div>
+          )}
+          <div className="at-k">평가손익</div>
         </div>
-        <div className={`at-sub ${p.has_stop ? '' : 'at-warn-text'}`}>
-          청산 조건: {describeRules(p.rules)}{p.has_stop ? '' : ' (손절 없음)'}
-        </div>
+        {live && (
+          <button type="button" className="btn btn-secondary" onClick={() => onSellPreview(p)}>지금 팔기</button>
+        )}
+      </div>
+      <div className="dt-pos-grid">
+        <div><span className="at-k">평균 단가</span><div className="at-v at-v-sm">{won(p.avg_price)}</div></div>
+        <div><span className="at-k">현재가</span><div className="at-v at-v-sm">{hasCur ? won(cur) : '-'}</div></div>
+        {triggers.map((t) => (
+          <div key={t.kind}><span className="at-k">{t.name}</span><div className="at-v at-v-sm">{won(t.px)}</div></div>
+        ))}
+        <div><span className="at-k">아래 발동가까지</span><div className="at-v at-v-sm">{dist(below)}</div></div>
+        <div><span className="at-k">위 발동가까지</span><div className="at-v at-v-sm">{dist(above)}</div></div>
+      </div>
+      {note && <p className={`at-sub ${note.warn ? 'at-warn-text' : ''}`}>{note.text}</p>}
+      <div className={`at-sub ${p.has_stop ? '' : 'at-warn-text'}`}>
+        청산 조건: {describeRules(p.rules)}{p.has_stop ? '' : ' (손절 없음)'}
       </div>
       {live && (
         <div className="at-row at-row-start">
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => onSellPreview(p)}>지금 팔기</button>
           <button type="button" className="btn btn-ghost btn-sm" onClick={() => { setRules(p.rules); setEditing(!editing) }}>
             {editing ? '조건 수정 닫기' : '조건 수정'}
           </button>
@@ -311,7 +360,7 @@ function LogTable({ rows }) {
   )
 }
 
-export default function DirectTradePanel({ autoState = null, onAutoBuy, autoBuyBusy = false, autoBuyNotice = null }) {
+export default function DirectTradePanel({ onPositionsChange = null, autoState = null, onAutoBuy, autoBuyBusy = false, autoBuyNotice = null }) {
   const [state, setState] = useState(null)
   const [stateError, setStateError] = useState(null)
   const [toggleBusy, setToggleBusy] = useState(false)
@@ -338,6 +387,13 @@ export default function DirectTradePanel({ autoState = null, onAutoBuy, autoBuyB
   const [orderBusy, setOrderBusy] = useState(false)
   const [orderError, setOrderError] = useState(null)
   const rootRef = useRef(null)
+
+  // 포지션 목록이 갱신될 때 ③(기록·성적)이 쓰도록 페이지로 올려 보낸다. 첫 응답 전에는 보내지 않는다.
+  const onPositionsRef = useRef(onPositionsChange)
+  onPositionsRef.current = onPositionsChange
+  useEffect(() => {
+    if (state) onPositionsRef.current?.(state.positions || [])
+  }, [state])
 
   const load = () =>
     fetchDirectState()
@@ -518,7 +574,7 @@ export default function DirectTradePanel({ autoState = null, onAutoBuy, autoBuyB
       ? `오늘 ${todayLogs.length}건 · 마지막 ${KST_HM.format(new Date(lastLog.ts))} ${lastLog.code === '-' ? '' : `${lastLog.code} `}${EVENT_LABEL[lastLog.event_type] || lastLog.event_type}`
       : '기록 없음'
 
-  const hero = (
+  const buyHero = (
     <>
       {watchQ.isPending ? (
         <div className="mt-skel dt-skel" aria-hidden="true" />
@@ -556,37 +612,19 @@ export default function DirectTradePanel({ autoState = null, onAutoBuy, autoBuyB
     </>
   )
 
-  return (
-    <SectionCard
-      title="② 수동매매"
-      ariaLabel="수동매매"
-      source="manual"
-      innerRef={rootRef}
-      aside={
-        <>
-          <span className="badge badge-warn">실주문</span>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={enabled}
-            aria-label="직접 매매"
-            className={`at-switch dt-switch ${enabled ? 'is-on' : ''}`}
-            disabled={toggleBusy || !state}
-            onClick={handleToggle}
-          >
-            <span className="at-switch-track" aria-hidden="true"><span className="at-switch-thumb" /></span>
-            <span className="at-switch-text">{enabled ? '직접 매매 켜짐' : '직접 매매 꺼짐'}</span>
-          </button>
-        </>
-      }
-      hero={hero}
-    >
-      {stateError && <div className="state" role="alert">직접 매매 상태 조회 실패: {stateError}</div>}
-      {notice && <div className="at-sub at-notice" role="status">{notice}</div>}
-      <div aria-live="polite">{autoBuyNotice && <div className="at-sub at-notice">{autoBuyNotice}</div>}</div>
+  const monitoring = positions.length > 0
+  // 보유 포지션이 있으면 hero는 포지션 모니터링, 매수 폼 전체는 '추가 매수' 접이식으로 내린다.
+  const hero = monitoring ? (
+    <ul className="dt-pos-list">
+      {positions.map((p) => (
+        <PositionRow key={p.id} p={p} enabled={enabled} windowOpen={!!state?.window_open} onChanged={load} onSellPreview={handleSellPreview} notify={setNotice} />
+      ))}
+    </ul>
+  ) : buyHero
 
+  const buyBody = (
+    <>
       {code && <BuyChecklist code={code} />}
-
       {items.length > 0 && (
         <div className="at-block dt-form">
           {(
@@ -682,20 +720,58 @@ export default function DirectTradePanel({ autoState = null, onAutoBuy, autoBuyB
           {formError && <div className="at-sub at-warn-text" role="alert">{formError}</div>}
         </div>
       )}
+    </>
+  )
+
+  return (
+    <SectionCard
+      title="② 수동매매"
+      ariaLabel="수동매매"
+      source="manual"
+      innerRef={rootRef}
+      aside={
+        <>
+          <span className="badge badge-warn">실주문</span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={enabled}
+            aria-label="직접 매매"
+            className={`at-switch dt-switch ${enabled ? 'is-on' : ''}`}
+            disabled={toggleBusy || !state}
+            onClick={handleToggle}
+          >
+            <span className="at-switch-track" aria-hidden="true"><span className="at-switch-thumb" /></span>
+            <span className="at-switch-text">{enabled ? '직접 매매 켜짐' : '직접 매매 꺼짐'}</span>
+          </button>
+        </>
+      }
+      hero={hero}
+    >
+      {stateError && <div className="state" role="alert">직접 매매 상태 조회 실패: {stateError}</div>}
+      {notice && <div className="at-sub at-notice" role="status">{notice}</div>}
+      <div aria-live="polite">{autoBuyNotice && <div className="at-sub at-notice">{autoBuyNotice}</div>}</div>
+
+      {monitoring ? (
+        <Collapsible
+          title="추가 매수"
+          summary={`쓸 수 있는 돈 ${state ? usableText : '-'} · 오늘 남은 한도 ${lim ? manwon(lim.remaining_today) : '-'}`}
+          storageKey="dt-add-buy-open"
+        >
+          {buyHero}
+          {buyBody}
+        </Collapsible>
+      ) : (
+        buyBody
+      )}
 
       <div className="at-block">
-        <div className="at-k">보유 포지션</div>
+        {!monitoring && <div className="at-k">보유 포지션</div>}
         {!state ? (
-          <div className="mt-skel dt-skel" aria-hidden="true" />
+          !monitoring && <div className="mt-skel dt-skel" aria-hidden="true" />
         ) : positions.length === 0 ? (
           <div className="at-sub">보유 포지션 없음 ({AUTO_CODE} 수동 진입 포지션은 ①에서 관리합니다)</div>
-        ) : (
-          <ul className="dt-pos-list">
-            {positions.map((p) => (
-              <PositionRow key={p.id} p={p} onChanged={load} onSellPreview={handleSellPreview} notify={setNotice} />
-            ))}
-          </ul>
-        )}
+        ) : null}
         {failedOrders.length > 0 && (
           <ul className="dt-closed-list" aria-label="체결 안 된 주문">
             {failedOrders.map((p) => (
