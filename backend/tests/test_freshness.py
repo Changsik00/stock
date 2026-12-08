@@ -241,3 +241,20 @@ async def test_stock_ohlcv_upsert_refreshes_collected_at():
         assert stamps[0] is not None and stamps[1] > stamps[0]
     finally:
         await clean()
+
+
+# ---------------------------------------------------------------- 관심종목 1분봉 (Phase 5.155)
+
+WMB = next(d for d in DATASETS if d.key == "watch_minute_bars")
+
+
+def test_watch_minute_bars_ready_after_1550_cron():
+    """15:50 크론 뒤(16:00)부터 오늘 봉이 기대된다. 장중·15:55는 어제, 16:00 이후 오늘, 주말엔 금요일."""
+    assert expected_date(at(WED, 9, 30), WMB.ready_after) == TUE   # 장중 — 아직 오늘 확정 전
+    assert expected_date(at(WED, 15, 55), WMB.ready_after) == TUE  # 크론 직후 수집 중
+    assert expected_date(at(WED, 16, 0), WMB.ready_after) == WED
+    assert expected_date(at(WED, 18, 5), WMB.ready_after) == WED
+    assert expected_date(at(SAT, 12, 0), WMB.ready_after) == FRI
+    assert judge(WMB, at(WED, 16, 5), WED, TUE, None)[0] == "stale"
+    assert judge(WMB, at(WED, 16, 5), WED, WED, None)[0] == "ok"
+    assert WMB.final_after is None and WMB.job == "watch_minute_bars"

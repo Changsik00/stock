@@ -39,6 +39,7 @@ def register_all() -> None:
     from . import short_selling_market as _short_selling_market_collector  # noqa: F401
     from . import stock_intraday_history as _stock_intraday_history_collector  # noqa: F401
     from . import value_rank as _value_rank_collector  # noqa: F401
+    from . import watch_minute_bars as _watch_minute_bars_collector  # noqa: F401
 
     # **알파벳순을 의도적으로 깬다 — 지우거나 재정렬하지 말 것(PLAN.md §5.35)**:
     # REGISTRY는 일반 dict라 삽입 순서 = 임포트 순서가 그대로

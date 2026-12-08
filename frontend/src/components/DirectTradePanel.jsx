@@ -28,6 +28,19 @@ const KST_HM = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', hour: 
 
 const won = (v) => (v === null || v === undefined ? '-' : `${numFmt.format(Math.round(v))}원`)
 const manwon = (v) => (v % 10000 === 0 ? `${numFmt.format(v / 10000)}만원` : `${numFmt.format(v)}원`)
+// 입력 중인 금액을 한글 단위로 읽어준다: 300000 -> '30만원', 1234500 -> '123만 4,500원', 150000000 -> '1억 5,000만원'.
+const koreanWon = (v) => {
+  const n = Math.floor(Number(v))
+  if (!(n >= 1)) return ''
+  const eok = Math.floor(n / 1e8)
+  const man = Math.floor((n % 1e8) / 1e4)
+  const rest = n % 1e4
+  const parts = []
+  if (eok) parts.push(`${numFmt.format(eok)}억`)
+  if (man) parts.push(`${numFmt.format(man)}만`)
+  if (rest) parts.push(numFmt.format(rest))
+  return `${parts.join(' ')}원`
+}
 const signed = (v, unit = '') => (v === null || v === undefined ? '-' : `${v > 0 ? '+' : v < 0 ? MINUS : ''}${numFmt.format(Math.abs(Math.round(v)))}${unit}`)
 
 // 등락·손익 표기 — ▲▼ 병기(색만으로 방향을 전달하지 않는다). 방향색은 가격·손익에만 쓴다.
@@ -588,17 +601,23 @@ export default function DirectTradePanel({ autoState = null, onAutoBuy, autoBuyB
                     {maxBuyKrw == null ? '최대 금액을 확인할 수 없습니다' : `최대 약 ${won(maxBuyKrw)}`}
                   </span>
                 ) : (
+                <>
                 <input
                   className="er-input dt-num"
-                  type="number"
+                  type={sizeMode === 'qty' ? 'number' : 'text'}
                   inputMode="numeric"
                   min="1"
-                  step={sizeMode === 'qty' ? 1 : 1000}
+                  step="1"
                   placeholder={sizeMode === 'qty' ? '수량' : '금액(원)'}
                   aria-label={sizeMode === 'qty' ? '수량(주)' : '금액(원)'}
-                  value={sizeVal}
-                  onChange={(e) => setSizeVal(e.target.value)}
+                  // 금액은 천 단위 쉼표로 보여주고, 상태에는 숫자만 둔다(주문 본문은 Number(sizeVal) 그대로).
+                  value={sizeMode === 'amount' && sizeVal !== '' ? numFmt.format(Number(sizeVal)) : sizeVal}
+                  onChange={(e) => setSizeVal(sizeMode === 'amount' ? e.target.value.replace(/[^0-9]/g, '').replace(/^0+/, '').slice(0, 12) : e.target.value)}
                 />
+                {sizeMode === 'amount' && koreanWon(sizeVal) && (
+                  <span className="dt-max-val" role="status">{koreanWon(sizeVal)}</span>
+                )}
+                </>
                 )}
               </div>
               <div className="at-sub">

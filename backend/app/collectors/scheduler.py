@@ -135,6 +135,7 @@ _EXCLUDED_FROM_DAILY_BATCH = {
     "narrative_proposals",
     "nq_futures",
     "market_minute_bars",
+    "watch_minute_bars",
     "nxt_minute_bars",
     "premarket_outlook_log",
 }
@@ -269,6 +270,15 @@ async def _run_market_minute_bars_job() -> None:
             await collect_fn(session, dt.date.today())
     except Exception as e:  # noqa: BLE001
         logger.warning("market_minute_bars job 실패(무시): %s", e)
+
+
+async def _run_watch_minute_bars_job() -> None:
+    """평일 15:50·16:20 KST 모니터 관심 종목 1분봉 upsert(Phase 5.155). run_job이 collect_log 기록."""
+    collect_fn = REGISTRY.get("watch_minute_bars")
+    if collect_fn is None:
+        logger.warning("watch_minute_bars job not found in REGISTRY — skipping")
+        return
+    await run_job("watch_minute_bars", kst_now().date(), collect_fn)
 
 
 NXT_MISFIRE_GRACE_SECONDS = 4 * 3600  # Mac 절전 대비 — upsert라 늦은 실행도 안전
@@ -481,6 +491,17 @@ def start_scheduler() -> AsyncIOScheduler:
             id=f"market_minute_bars_{suffix}",
             replace_existing=True,
             misfire_grace_time=120,
+            coalesce=True,
+            max_instances=1,
+        )
+    # Phase 5.155 — 관심 종목 1분봉: 15:50(마감 봉 15:35 이후) + 16:20 보정. upsert라 재실행 안전.
+    for hh, mm in ((15, 50), (16, 20)):
+        scheduler.add_job(
+            _run_watch_minute_bars_job,
+            CronTrigger(day_of_week="mon-fri", hour=hh, minute=mm, timezone="Asia/Seoul"),
+            id=f"watch_minute_bars_{hh:02d}{mm:02d}",
+            replace_existing=True,
+            misfire_grace_time=NXT_MISFIRE_GRACE_SECONDS,
             coalesce=True,
             max_instances=1,
         )

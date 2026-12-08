@@ -69,6 +69,12 @@ DATASETS: list[Dataset] = [
         "index_intraday_bar", "지수 분봉(동시호가)", "index_intraday_bar", where="code IN ('001','101')",
         ready_after=dt.time(15, 41),
     ),
+    # 모니터 관심 종목 1분봉(Phase 5.155): 15:50 크론(~1분 소요) 직후부터 오늘 봉이 있어야 한다
+    Dataset(
+        "watch_minute_bars", "관심종목 1분봉", "stock_intraday_bar",
+        where="code IN (SELECT code FROM watch_item) AND code NOT IN ('0167A0','069500','229200')",
+        job="watch_minute_bars", ready_after=dt.time(16, 0),
+    ),
     Dataset("etf_stats", "ETF 순유입", "etf_stats", job="etf_master", lag_trading_days=1),
 ]
 
