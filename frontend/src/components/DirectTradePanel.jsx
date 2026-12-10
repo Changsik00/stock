@@ -2,7 +2,7 @@ import BuyChecklist from './BuyChecklist'
 import { useEffect, useRef, useState } from 'react'
 import { analyzeDirectRules, directBuy, directSell, fetchDirectState, manualBuyAutoTrade, toggleDirectTrade, updateDirectRules } from '../api'
 import { useMonitorWatchlist } from '../queries'
-import { describeRules, hasStop, KIND_LABEL, previewTrigger } from '../exitRules'
+import { describeRules, hasStop, KIND_LABEL, previewActivate, previewTrigger, sameRules } from '../exitRules'
 import { arrowOf, dirClass, fmtPct, fmtWon } from '../tradeView'
 import Modal from './Modal'
 import { Collapsible, RuleEditor } from './ManualTradePanel'
@@ -88,13 +88,23 @@ function autoSizeText(target) {
   return `1회 ${manwon(target.order_amount_effective ?? target.max_order_notional ?? 50000)} 한도 내 최대 수량`
 }
 
+// 기본 청산 조건 — 서버 direct_trader.DEFAULT_RULES(state.default_rules)와 같은 값(Phase 5.161).
+// 익절 상한 없이 +3% 도달 후 고점 대비 -1.5%로 따라간다(갭상승 시가에 바로 팔리지 않게).
+export const DEFAULT_RULES = [{ kind: 'stop_loss_pct', value: 2 }, { kind: 'trail_pct', value: 1.5, activate_pct: 3 }]
+// 예전 기본값(손절 -2% / 익절 +3%)을 그대로 쓰고 있던 브라우저는 한 번만 새 기본값으로 바꾼다.
+const OLD_DEFAULT_RULES = [{ kind: 'stop_loss_pct', value: 2 }, { kind: 'take_profit_pct', value: 3 }]
+const DEFAULT_VER_KEY = 'direct-trade-rules-default-ver'
+const DEFAULT_VER = '2'
 function loadSelected() {
-  const dflt = [{ kind: 'stop_loss_pct', value: 2 }, { kind: 'take_profit_pct', value: 3 }]
   try {
     const v = JSON.parse(window.localStorage.getItem(SELECTED_KEY) || 'null')
-    return Array.isArray(v) ? v : dflt
+    const migrated = window.localStorage.getItem(DEFAULT_VER_KEY) === DEFAULT_VER
+    window.localStorage.setItem(DEFAULT_VER_KEY, DEFAULT_VER)
+    if (!Array.isArray(v)) return DEFAULT_RULES
+    if (!migrated && sameRules(v, OLD_DEFAULT_RULES)) return DEFAULT_RULES
+    return v
   } catch {
-    return dflt
+    return DEFAULT_RULES
   }
 }
 
@@ -204,14 +214,19 @@ function SellConfirm({ pv, busy, error, onCancel, onConfirm }) {
 
 // 규칙별 발동가(원) — RuleEditor가 쓰는 previewTrigger를 그대로 재사용한다(서버 분석 응답에는 발동가가 없다).
 // 기준은 평균 단가, 고점 대비 하락은 max(고점, 평균 단가). 계산은 표시용이고 실제 판정은 서버가 한다.
+// '도달 후' 트레일은 고점이 작동가에 닿기 전엔 청산가가 아니라 작동가(위쪽)를 보여준다(Phase 5.161).
 const TRIGGER_NAME = { take_profit_pct: '익절가', stop_loss_pct: '손절가', trail_pct: '고점 대비 하락 청산가', target_price: '목표가', stop_price: '손절가' }
+const peakOf = (p) => Math.max(p.peak_price || 0, p.avg_price || 0)
 function triggerList(p) {
   return (p.rules || [])
-    .map((r) => ({
-      kind: r.kind,
-      name: TRIGGER_NAME[r.kind] || KIND_LABEL[r.kind] || r.kind,
-      px: previewTrigger(r, r.kind === 'trail_pct' ? Math.max(p.peak_price || 0, p.avg_price || 0) : p.avg_price),
-    }))
+    .map((r) => {
+      if (r.kind === 'trail_pct') {
+        const act = previewActivate(r, p.avg_price)
+        if (act != null && peakOf(p) < act) return { kind: r.kind, name: '트레일 작동가', px: act }
+        return { kind: r.kind, name: TRIGGER_NAME.trail_pct, px: previewTrigger(r, peakOf(p)) }
+      }
+      return { kind: r.kind, name: TRIGGER_NAME[r.kind] || KIND_LABEL[r.kind] || r.kind, px: previewTrigger(r, p.avg_price) }
+    })
     .filter((t) => t.px != null)
 }
 
@@ -290,6 +305,9 @@ function PositionRow({ p, enabled, windowOpen, onChanged, onSellPreview, notify 
       <div className="dt-pos-grid">
         <div><span className="at-k">평균 단가</span><div className="at-v at-v-sm">{won(p.avg_price)}</div></div>
         <div><span className="at-k">현재가</span><div className="at-v at-v-sm">{hasCur ? won(cur) : '-'}</div></div>
+        {(p.rules || []).some((r) => r.kind === 'trail_pct') && (
+          <div><span className="at-k">보유 중 고점</span><div className="at-v at-v-sm">{won(peakOf(p))}</div></div>
+        )}
         {triggers.map((t) => (
           <div key={t.kind}><span className="at-k">{t.name}</span><div className="at-v at-v-sm">{won(t.px)}</div></div>
         ))}

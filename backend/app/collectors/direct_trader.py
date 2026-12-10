@@ -87,6 +87,12 @@ RECONCILE_GAP_SEC = 60
 CASH_CACHE_SEC = 30
 QUOTE_FRESH_SEC = 60
 STATUS_LIVE = ("opening", "open", "closing")
+# 매수 화면의 기본 청산 조건(Phase 5.161). 익절 상한 없이 +3% 도달 후 고점 대비 -1.5%로 따라가며 지킨다 —
+# 갭상승 시가에서 익절 상한에 걸려 바로 팔리던 문제(2026-12-10 삼성전자) 대응. 화면은 state.default_rules를 쓴다.
+DEFAULT_RULES: list[dict] = [
+    {"kind": "stop_loss_pct", "value": 2.0},
+    {"kind": "trail_pct", "value": 1.5, "activate_pct": 3.0},
+]
 
 # ---- 인메모리 상태(이 프로세스 한정, 테스트는 reset_memory) ----
 _INFLIGHT: set[int] = set()  # 주문 진행 중인 포지션 id(매수 opening / 매도 closing)
@@ -559,6 +565,7 @@ async def build_state(session: AsyncSession, now: dt.datetime | None = None) -> 
         "positions": [_position_view(p) for p in live],
         "recent_closed": [_position_view(p) for p in recent_closed],
         "log": [_log_view(r) for r in logs],
+        "default_rules": DEFAULT_RULES,
     }
 
 
